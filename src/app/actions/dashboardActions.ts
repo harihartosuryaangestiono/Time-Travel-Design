@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { requireAuthUser } from "@/lib/auth/auth";
 import { getAccountsWithCalculatedBalance } from "@/lib/accounting/cashBalance";
 import { isSalesMarketingCategory } from "@/lib/accounting/expenseCategories";
+import { fetchAllRows } from "@/lib/supabase/fetchAll";
 
 function formatLocalDate(date: Date) {
   const year = date.getFullYear();
@@ -49,46 +50,64 @@ export async function getDashboardMetrics(period?: {
   const totalCash = cashAccounts.reduce((sum, account) => sum + account.currentBalance, 0);
 
   // 2. Total pengeluaran dalam periode
-  const { data: expenses, error: expensesError } = await supabase
-    .from("expenses")
-    .select("total_amount")
-    .eq("organization_id", orgId)
-    .in("status", ["APPROVED", "POSTED"])
-    .gte("date", startDate)
-    .lte("date", `${endDate}T23:59:59.999Z`);
-  if (expensesError) throw new Error(`Gagal memuat pengeluaran dashboard: ${expensesError.message}`);
+  const expenses = await fetchAllRows<{ total_amount: string | number | null }>(
+    (from, to) =>
+      supabase
+        .from("expenses")
+        .select("id, total_amount")
+        .eq("organization_id", orgId)
+        .in("status", ["APPROVED", "POSTED"])
+        .gte("date", startDate)
+        .lte("date", `${endDate}T23:59:59.999Z`)
+        .order("id", { ascending: true })
+        .range(from, to),
+    "pengeluaran dashboard",
+  );
 
-  const totalExpenses = (expenses || []).reduce((sum, exp) => {
-    const amt = parseFloat(exp.total_amount || "0");
+  const totalExpenses = expenses.reduce((sum, exp) => {
+    const amt = parseFloat(String(exp.total_amount ?? "0"));
     return sum + (isNaN(amt) ? 0 : amt);
   }, 0);
 
   // 3. Total penerimaan kas berdasarkan tanggal pembayaran/penerimaan.
-  const [{ data: projectRevenues, error: projectRevenuesError },
-    { data: cashReceipts, error: cashReceiptsError },
-    { data: organizationInvoices, error: organizationInvoicesError }] = await Promise.all([
-      supabase
-        .from("project_revenues")
-        .select("amount")
-        .eq("organization_id", orgId)
-        .gte("date", startDate)
-        .lte("date", `${endDate}T23:59:59.999Z`),
-      supabase
-        .from("cash_receipts")
-        .select("amount")
-        .eq("organization_id", orgId)
-        .gte("date", startDate)
-        .lte("date", `${endDate}T23:59:59.999Z`),
-      supabase
-        .from("invoices")
-        .select("id")
-        .eq("organization_id", orgId),
-    ]);
-  if (projectRevenuesError) throw new Error(`Gagal memuat pendapatan proyek dashboard: ${projectRevenuesError.message}`);
-  if (cashReceiptsError) throw new Error(`Gagal memuat penerimaan kas dashboard: ${cashReceiptsError.message}`);
-  if (organizationInvoicesError) throw new Error(`Gagal memuat invoice dashboard: ${organizationInvoicesError.message}`);
+  const [projectRevenues, cashReceipts, organizationInvoices] = await Promise.all([
+    fetchAllRows<{ amount: string | number | null }>(
+      (from, to) =>
+        supabase
+          .from("project_revenues")
+          .select("id, amount")
+          .eq("organization_id", orgId)
+          .gte("date", startDate)
+          .lte("date", `${endDate}T23:59:59.999Z`)
+          .order("id", { ascending: true })
+          .range(from, to),
+      "pendapatan proyek dashboard",
+    ),
+    fetchAllRows<{ amount: string | number | null }>(
+      (from, to) =>
+        supabase
+          .from("cash_receipts")
+          .select("id, amount")
+          .eq("organization_id", orgId)
+          .gte("date", startDate)
+          .lte("date", `${endDate}T23:59:59.999Z`)
+          .order("id", { ascending: true })
+          .range(from, to),
+      "penerimaan kas dashboard",
+    ),
+    fetchAllRows<{ id: string }>(
+      (from, to) =>
+        supabase
+          .from("invoices")
+          .select("id")
+          .eq("organization_id", orgId)
+          .order("id", { ascending: true })
+          .range(from, to),
+      "invoice dashboard",
+    ),
+  ]);
 
-  const invoiceIds = (organizationInvoices || []).map((invoice) => invoice.id);
+  const invoiceIds = organizationInvoices.map((invoice) => invoice.id);
   const { data: invoicePayments, error: invoicePaymentsError } = invoiceIds.length
     ? await supabase
         .from("invoice_payments")
@@ -100,11 +119,11 @@ export async function getDashboardMetrics(period?: {
   if (invoicePaymentsError) throw new Error(`Gagal memuat pembayaran invoice dashboard: ${invoicePaymentsError.message}`);
 
   const totalIncome = [
-    ...(projectRevenues || []),
-    ...(cashReceipts || []),
+    ...projectRevenues,
+    ...cashReceipts,
     ...(invoicePayments || []),
   ].reduce((sum, row) => {
-    const amount = parseFloat(row.amount || "0");
+    const amount = parseFloat(String(row.amount ?? "0"));
     return sum + (Number.isFinite(amount) ? amount : 0);
   }, 0);
 

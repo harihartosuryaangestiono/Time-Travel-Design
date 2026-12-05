@@ -366,6 +366,9 @@ export default function CashBookPage() {
               <option value="Pembayaran Invoice">Pembayaran Invoice</option>
               <option value="Pemindahan Dana">Pemindahan Dana</option>
               <option value="Pencairan Dividen">Pencairan Dividen</option>
+              <option value="Pencairan Kasbon">Pencairan Kasbon</option>
+              <option value="Pengembalian Kasbon">Pengembalian Kasbon</option>
+              <option value="Reimbursement">Reimbursement</option>
               <optgroup label="Buku Kecil — Pengeluaran Proyek">
                 {PROJECT_EXPENSE_CATEGORIES.map((category) => (
                   <option key={category} value={category}>{category}</option>
@@ -507,6 +510,12 @@ export default function CashBookPage() {
                       {ent.type === "DIVIDEND" && (
                         <span className="ml-2 rounded bg-violet-50 px-1.5 py-0.5 text-[9px] font-bold uppercase text-violet-700">Dividen</span>
                       )}
+                      {ent.type === "ADVANCE" && (
+                        <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-700">Kasbon</span>
+                      )}
+                      {ent.type === "REIMBURSEMENT" && (
+                        <span className="ml-2 rounded bg-orange-50 px-1.5 py-0.5 text-[9px] font-bold uppercase text-orange-700">Reimburse</span>
+                      )}
                     </p>
                     {ent.number && (
                       <p className="font-mono text-[10px] text-zinc-400">{ent.number}</p>
@@ -542,13 +551,13 @@ export default function CashBookPage() {
                       {ent.category}
                     </span>
                   </td>
-                  <td className="py-3 text-right font-mono tabular-nums text-emerald-700 font-semibold whitespace-nowrap">
+                  <td className="py-3 pl-4 text-right font-mono tabular-nums text-emerald-700 font-semibold whitespace-nowrap">
                     {ent.debit > 0 ? formatCurrency(ent.debit) : "-"}
                   </td>
-                  <td className="py-3 text-right font-mono tabular-nums text-rose-700 font-semibold whitespace-nowrap">
+                  <td className="py-3 pl-4 text-right font-mono tabular-nums text-rose-700 font-semibold whitespace-nowrap">
                     {ent.kredit > 0 ? formatCurrency(ent.kredit) : "-"}
                   </td>
-                  <td className="py-3 pr-2 text-right font-mono tabular-nums font-bold text-zinc-950 whitespace-nowrap">
+                  <td className="py-3 pl-4 pr-2 text-right font-mono tabular-nums font-bold text-zinc-950 whitespace-nowrap">
                     {formatCurrency(ent.balance)}
                   </td>
                   <td className="py-3 pr-2 text-right">

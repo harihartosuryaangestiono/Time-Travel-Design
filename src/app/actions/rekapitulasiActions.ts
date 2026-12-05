@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { requireAuthUser } from "@/lib/auth/auth";
 import { getAccountsWithCalculatedBalance } from "@/lib/accounting/cashBalance";
 import { calculateOwnerAdvanceSummary } from "@/lib/reports/ownerAdvanceSummary";
+import { fetchAllRows } from "@/lib/supabase/fetchAll";
 import {
   GENERAL_EXPENSE_CATEGORIES,
   isSalesMarketingCategory,
@@ -132,37 +133,52 @@ async function getProjectRekapitulasiRows(
 
   const projectIds = projects.map((project) => project.id);
   const clientIds = Array.from(new Set(projects.map((project) => project.client_id).filter(Boolean))) as string[];
-  const [{ data: clients, error: clientsError }, { data: revenues, error: revenuesError },
-    { data: directExpenses, error: expensesError }, { data: allocations, error: allocationsError }] =
+  const [clients, revenues, directExpenses, allocations] =
     await Promise.all([
       clientIds.length
-        ? supabase.from("clients").select("id, name").in("id", clientIds)
-        : Promise.resolve({ data: [], error: null }),
-      supabase
-        .from("project_revenues")
-        .select("id, project_id, date, amount, description")
-        .eq("organization_id", user.organizationId)
-        .in("project_id", projectIds)
-        .gte("date", startDate)
-        .lte("date", endDate),
-      supabase
-        .from("expenses")
-        .select("id, project_id, date, description, total_amount, category, needs_category, status")
-        .eq("organization_id", user.organizationId)
-        .in("project_id", projectIds)
-        .in("status", ["APPROVED", "POSTED"])
-        .gte("date", startDate)
-        .lte("date", endDate),
-      supabase
-        .from("expense_allocations")
-        .select("id, project_id, expense_id, amount, description")
-        .in("project_id", projectIds),
+        ? supabase.from("clients").select("id, name").in("id", clientIds).then(({ data, error }) => {
+            if (error) throw new Error(`Gagal memuat klien proyek: ${error.message}`);
+            return data || [];
+          })
+        : Promise.resolve([]),
+      fetchAllRows<{ id: string; project_id: string; date: string; amount: number | string; description: string }>(
+        (from, to) =>
+          supabase
+            .from("project_revenues")
+            .select("id, project_id, date, amount, description")
+            .eq("organization_id", user.organizationId)
+            .in("project_id", projectIds)
+            .gte("date", startDate)
+            .lte("date", endDate)
+            .order("id", { ascending: true })
+            .range(from, to),
+        "pendapatan proyek",
+      ),
+      fetchAllRows<{ id: string; project_id: string | null; date: string; description: string; total_amount: number | string; category: string | null; needs_category: boolean | null; status: string }>(
+        (from, to) =>
+          supabase
+            .from("expenses")
+            .select("id, project_id, date, description, total_amount, category, needs_category, status")
+            .eq("organization_id", user.organizationId)
+            .in("project_id", projectIds)
+            .in("status", ["APPROVED", "POSTED"])
+            .gte("date", startDate)
+            .lte("date", endDate)
+            .order("id", { ascending: true })
+            .range(from, to),
+        "pengeluaran proyek",
+      ),
+      fetchAllRows<{ id: string; project_id: string; expense_id: string; amount: number | string; description: string | null }>(
+        (from, to) =>
+          supabase
+            .from("expense_allocations")
+            .select("id, project_id, expense_id, amount, description")
+            .in("project_id", projectIds)
+            .order("id", { ascending: true })
+            .range(from, to),
+        "alokasi pengeluaran",
+      ),
     ]);
-
-  if (clientsError) throw new Error(`Gagal memuat klien proyek: ${clientsError.message}`);
-  if (revenuesError) throw new Error(`Gagal memuat pendapatan proyek: ${revenuesError.message}`);
-  if (expensesError) throw new Error(`Gagal memuat pengeluaran proyek: ${expensesError.message}`);
-  if (allocationsError) throw new Error(`Gagal memuat alokasi pengeluaran: ${allocationsError.message}`);
 
   const allocationExpenseIds = Array.from(new Set((allocations || []).map((allocation) => allocation.expense_id)));
   const { data: allocatedExpenseDetails, error: allocatedDetailsError } = allocationExpenseIds.length
@@ -369,15 +385,18 @@ export async function getRekapitulasiData(year: number = 2026): Promise<Rekapitu
   const clientsById = new Map((clients || []).map((client) => [client.id, client.name]));
   const projectsById = new Map((projects || []).map((project) => [project.id, project]));
 
-  const { data: revenues, error: revenuesError } = await supabase
-    .from("project_revenues")
-    .select("project_id, amount, date")
-    .eq("organization_id", user.organizationId)
-    .gte("date", startDate)
-    .lte("date", endDate);
-  if (revenuesError) {
-    throw new Error(`Gagal memuat pendapatan proyek: ${revenuesError.message}`);
-  }
+  const revenues = await fetchAllRows<{ project_id: string; amount: number | string; date: string }>(
+    (from, to) =>
+      supabase
+        .from("project_revenues")
+        .select("id, project_id, amount, date")
+        .eq("organization_id", user.organizationId)
+        .gte("date", startDate)
+        .lte("date", endDate)
+        .order("id", { ascending: true })
+        .range(from, to),
+    "pendapatan proyek untuk rekapitulasi",
+  );
 
   const revenueMap = new Map<string, number>();
   (revenues || []).forEach((r: any) => {
@@ -395,16 +414,27 @@ export async function getRekapitulasiData(year: number = 2026): Promise<Rekapitu
   const totalRevenue = revenuesList.reduce((sum, r) => sum + r.totalReceived, 0);
 
   // 2. Ambil Semua Pengeluaran (expenses)
-  const { data: expenses, error: expensesError } = await supabase
-    .from("expenses")
-    .select("id, date, description, total_amount, category, needs_category, project_id")
-    .eq("organization_id", user.organizationId)
-    .gte("date", startDate)
-    .lte("date", endDate)
-    .in("status", ["APPROVED", "POSTED"]);
-  if (expensesError) {
-    throw new Error(`Gagal memuat pengeluaran untuk rekapitulasi: ${expensesError.message}`);
-  }
+  const expenses = await fetchAllRows<{
+    id: string;
+    date: string;
+    description: string;
+    total_amount: number | string;
+    category: string | null;
+    needs_category: boolean | null;
+    project_id: string | null;
+  }>(
+    (from, to) =>
+      supabase
+        .from("expenses")
+        .select("id, date, description, total_amount, category, needs_category, project_id")
+        .eq("organization_id", user.organizationId)
+        .gte("date", startDate)
+        .lte("date", endDate)
+        .in("status", ["APPROVED", "POSTED"])
+        .order("id", { ascending: true })
+        .range(from, to),
+    "pengeluaran untuk rekapitulasi",
+  );
 
   const hppNames = [...PROJECT_EXPENSE_CATEGORIES];
   const capexNames = PROJECT_CAPEX_CATEGORIES;

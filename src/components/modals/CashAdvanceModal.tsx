@@ -77,7 +77,11 @@ export function CashAdvanceModal({
             }))
           );
           setCashAccounts(accountData);
-          setCashAccountId((current) => current || accountData[0]?.id || "");
+          setCashAccountId((current) =>
+            advanceToEdit?.advance_type === "MANDOR"
+              ? current
+              : current || accountData[0]?.id || ""
+          );
         })
         .catch((err) => {
           console.error("Error loading cash advance form data:", err);
@@ -208,7 +212,7 @@ export function CashAdvanceModal({
         mandor_name: isMandor ? formData.mandor_name : undefined,
         employee_id: undefined,
         project_id: formData.project_id || undefined,
-        cash_account_id: cashAccountId || undefined,
+        cash_account_id: isMandor ? advanceToEdit?.cash_account_id || undefined : cashAccountId || undefined,
         purpose: formData.purpose,
         amount: amt,
         status: formData.status,

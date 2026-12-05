@@ -70,6 +70,9 @@ export async function createCashAccountRecord(input: CashAccountInput) {
   }
 
   revalidatePath("/cash-accounts");
+  revalidatePath("/cash-book");
+  revalidatePath("/dashboard");
+  revalidatePath("/reports/rekapitulasi");
   return data;
 }
 
@@ -90,6 +93,9 @@ export async function updateCashAccountRecord(id: string, input: Partial<CashAcc
   }
 
   revalidatePath("/cash-accounts");
+  revalidatePath("/cash-book");
+  revalidatePath("/dashboard");
+  revalidatePath("/reports/rekapitulasi");
   return data;
 }
 
@@ -108,5 +114,8 @@ export async function deleteCashAccountRecord(id: string) {
   }
 
   revalidatePath("/cash-accounts");
+  revalidatePath("/cash-book");
+  revalidatePath("/dashboard");
+  revalidatePath("/reports/rekapitulasi");
   return { success: true };
 }

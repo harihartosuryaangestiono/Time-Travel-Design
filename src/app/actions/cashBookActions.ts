@@ -20,6 +20,19 @@ import { getSubcontractorPaymentOptions } from "@/app/actions/subcontractorActio
 import { postCashBookEntryToJournal } from "@/lib/accounting/cashBookPosting";
 import { EXCEL_CATEGORY_TO_ACCOUNT_CODE } from "@/lib/accounting/defaultCoa";
 import { reverseJournal } from "@/lib/accounting/journalService";
+import { fetchAllRows } from "@/lib/supabase/fetchAll";
+import {
+  buildCashBookEntriesForAccount,
+  type AdvanceReturnSettlementRow,
+  type CashAdvanceMutationRow,
+  type CashReceiptMutationRow,
+  type CashTransferMutationRow,
+  type DividendMutationRow,
+  type ExpenseMutationRow,
+  type InvoicePaymentMutationRow,
+  type ProjectRevenueMutationRow,
+  type ReimbursementMutationRow,
+} from "@/lib/accounting/cashLedgerMapping";
 
 /**
  * Mengambil transaksi Buku Kas Perusahaan dengan perhitungan saldo berjalan kumulatif
@@ -47,77 +60,150 @@ export async function getCashBookTransactions(filter?: {
   if (!selectedAccount) {
     return { entries: [], currentBalance: 0, openingBalance: 0, accounts: [] };
   }
-  const openingBal = Number(selectedAccount.opening_balance || 0);
 
-  const [{ data: expenses, error: expensesError }, { data: receipts, error: receiptsError },
-    { data: projectRevenues, error: revenuesError }, { data: invoicePayments, error: paymentsError },
-    { data: outgoingTransfers, error: outgoingTransfersError },
-    { data: incomingTransfers, error: incomingTransfersError },
-    { data: dividendDisbursements, error: dividendsError }] =
-    await Promise.all([
-      supabase
-    .from("expenses")
-    .select("id, date, number, description, total_amount, category, needs_category, project_id, sales_person_id, source, status")
-    .eq("organization_id", user.organizationId)
-    .eq("cash_account_id", selectedAccount.id)
-    .in("status", ["APPROVED", "POSTED"])
-    .order("date", { ascending: true })
-    .order("created_at", { ascending: true }),
-      supabase
-        .from("cash_receipts")
-        .select("id, date, amount, description, category")
-        .eq("organization_id", user.organizationId)
-        .eq("cash_account_id", selectedAccount.id)
-        .order("date", { ascending: true }),
-      supabase
-        .from("project_revenues")
-        .select("id, date, amount, description, project_id, source")
-        .eq("organization_id", user.organizationId)
-        .eq("cash_account_id", selectedAccount.id)
-        .order("date", { ascending: true }),
-      supabase
-        .from("invoice_payments")
-        .select("id, payment_date, amount, invoice_id, reference")
-        .eq("cash_account_id", selectedAccount.id)
-        .order("payment_date", { ascending: true }),
-      supabase
-        .from("cash_transfers")
-        .select("id, from_account_id, from_account_name, to_account_id, date, amount, reference, notes")
-        .eq("organization_id", user.organizationId)
-        .eq("from_account_id", selectedAccount.id)
-        .order("date", { ascending: true }),
-      supabase
-        .from("cash_transfers")
-        .select("id, from_account_id, from_account_name, to_account_id, date, amount, reference, notes")
-        .eq("organization_id", user.organizationId)
-        .eq("to_account_id", selectedAccount.id)
-        .order("date", { ascending: true }),
-      supabase
-        .from("dividend_disbursements")
-        .select("id, recipient_name, date, amount, reference, notes")
-        .eq("organization_id", user.organizationId)
-        .eq("cash_account_id", selectedAccount.id)
-        .order("date", { ascending: true }),
-    ]);
-
-  if (expensesError) throw new Error(`Gagal memuat pengeluaran: ${expensesError.message}`);
-  if (receiptsError) throw new Error(`Gagal memuat pemasukan: ${receiptsError.message}`);
-  if (revenuesError) throw new Error(`Gagal memuat pendapatan proyek: ${revenuesError.message}`);
-  if (paymentsError) throw new Error(`Gagal memuat pembayaran invoice: ${paymentsError.message}`);
-  if (outgoingTransfersError) throw new Error(`Gagal memuat pemindahan dana keluar: ${outgoingTransfersError.message}`);
-  if (incomingTransfersError) throw new Error(`Gagal memuat pemindahan dana masuk: ${incomingTransfersError.message}`);
-  if (dividendsError) throw new Error(`Gagal memuat pencairan dividen: ${dividendsError.message}`);
+  const [
+    expenses,
+    receipts,
+    projectRevenues,
+    invoicePayments,
+    outgoingTransfers,
+    incomingTransfers,
+    dividendDisbursements,
+    cashAdvances,
+    reimbursements,
+  ] = await Promise.all([
+    fetchAllRows<ExpenseMutationRow>(
+      (from, to) =>
+        supabase
+          .from("expenses")
+          .select("id, cash_account_id, date, number, description, total_amount, category, needs_category, project_id, sales_person_id, source, status")
+          .eq("organization_id", user.organizationId)
+          .eq("cash_account_id", selectedAccount.id)
+          .in("status", ["APPROVED", "POSTED"])
+          .order("id", { ascending: true })
+          .range(from, to),
+      "pengeluaran buku kas",
+    ),
+    fetchAllRows<CashReceiptMutationRow>(
+      (from, to) =>
+        supabase
+          .from("cash_receipts")
+          .select("id, cash_account_id, date, amount, description, category")
+          .eq("organization_id", user.organizationId)
+          .eq("cash_account_id", selectedAccount.id)
+          .order("id", { ascending: true })
+          .range(from, to),
+      "pemasukan buku kas",
+    ),
+    fetchAllRows<ProjectRevenueMutationRow>(
+      (from, to) =>
+        supabase
+          .from("project_revenues")
+          .select("id, cash_account_id, date, amount, description, project_id, source")
+          .eq("organization_id", user.organizationId)
+          .eq("cash_account_id", selectedAccount.id)
+          .order("id", { ascending: true })
+          .range(from, to),
+      "pendapatan proyek buku kas",
+    ),
+    fetchAllRows<InvoicePaymentMutationRow>(
+      (from, to) =>
+        supabase
+          .from("invoice_payments")
+          .select("id, cash_account_id, payment_date, amount, invoice_id, reference")
+          .eq("cash_account_id", selectedAccount.id)
+          .order("id", { ascending: true })
+          .range(from, to),
+      "pembayaran invoice buku kas",
+    ),
+    fetchAllRows<CashTransferMutationRow>(
+      (from, to) =>
+        supabase
+          .from("cash_transfers")
+          .select("id, from_account_id, from_account_name, to_account_id, date, amount, reference, notes")
+          .eq("organization_id", user.organizationId)
+          .eq("from_account_id", selectedAccount.id)
+          .order("id", { ascending: true })
+          .range(from, to),
+      "pemindahan dana keluar buku kas",
+    ),
+    fetchAllRows<CashTransferMutationRow>(
+      (from, to) =>
+        supabase
+          .from("cash_transfers")
+          .select("id, from_account_id, from_account_name, to_account_id, date, amount, reference, notes")
+          .eq("organization_id", user.organizationId)
+          .eq("to_account_id", selectedAccount.id)
+          .order("id", { ascending: true })
+          .range(from, to),
+      "pemindahan dana masuk buku kas",
+    ),
+    fetchAllRows<DividendMutationRow>(
+      (from, to) =>
+        supabase
+          .from("dividend_disbursements")
+          .select("id, cash_account_id, recipient_name, date, amount, reference, notes")
+          .eq("organization_id", user.organizationId)
+          .eq("cash_account_id", selectedAccount.id)
+          .order("id", { ascending: true })
+          .range(from, to),
+      "pencairan dividen buku kas",
+    ),
+    fetchAllRows<CashAdvanceMutationRow>(
+      (from, to) =>
+        supabase
+          .from("cash_advances")
+          .select("id, cash_account_id, number, date, purpose, amount, disbursed_amount, returned_amount, is_opening_balance, project_id, status")
+          .eq("organization_id", user.organizationId)
+          .eq("cash_account_id", selectedAccount.id)
+          .in("status", ["DISBURSED", "PARTIALLY_SETTLED", "SETTLED"])
+          .order("id", { ascending: true })
+          .range(from, to),
+      "kasbon buku kas",
+    ),
+    fetchAllRows<ReimbursementMutationRow>(
+      (from, to) =>
+        supabase
+          .from("reimbursements")
+          .select("id, cash_account_id, number, date, paid_date, description, paid_amount, status")
+          .eq("organization_id", user.organizationId)
+          .eq("cash_account_id", selectedAccount.id)
+          .eq("status", "PAID")
+          .order("id", { ascending: true })
+          .range(from, to),
+      "reimbursement buku kas",
+    ),
+  ]);
 
   const transfers = Array.from(
     new Map(
-      [...(outgoingTransfers || []), ...(incomingTransfers || [])].map((transfer) => [
+      [...outgoingTransfers, ...incomingTransfers].map((transfer) => [
         transfer.id,
         transfer,
       ])
     ).values()
   );
+
+  const advanceIdsWithReturns = cashAdvances
+    .filter((ca) => Number(ca.returned_amount || 0) > 0)
+    .map((ca) => ca.id);
+  const advanceCashReturns: AdvanceReturnSettlementRow[] = [];
+  for (let i = 0; i < advanceIdsWithReturns.length; i += 200) {
+    const chunk = advanceIdsWithReturns.slice(i, i + 200);
+    const { data: settlementRows, error: settlementError } = await supabase
+      .from("advance_settlements")
+      .select("id, cash_advance_id, date, description, amount")
+      .in("cash_advance_id", chunk)
+      .eq("settlement_method", "CASH")
+      .order("date", { ascending: true });
+    if (settlementError) {
+      throw new Error(`Gagal memuat pengembalian tunai kasbon: ${settlementError.message}`);
+    }
+    advanceCashReturns.push(...(settlementRows || []));
+  }
+
   const salesPersonIds = Array.from(new Set(
-    (expenses || [])
+    expenses
       .map((expense) => expense.sales_person_id)
       .filter((id): id is string => Boolean(id))
   ));
@@ -131,7 +217,9 @@ export async function getCashBookTransactions(filter?: {
   if (salesPeopleError) throw new Error(`Gagal memuat nama sales person: ${salesPeopleError.message}`);
   const salesPersonNameById = new Map((salesPeople || []).map((person) => [person.id, person.name]));
 
-  const invoiceIds = Array.from(new Set((invoicePayments || []).map((payment) => payment.invoice_id)));
+  const invoiceIds = Array.from(
+    new Set(invoicePayments.map((payment) => payment.invoice_id).filter((id): id is string => Boolean(id)))
+  );
   const { data: invoices, error: invoicesError } = invoiceIds.length
     ? await supabase
         .from("invoices")
@@ -142,147 +230,31 @@ export async function getCashBookTransactions(filter?: {
   if (invoicesError) throw new Error(`Gagal memuat proyek pembayaran invoice: ${invoicesError.message}`);
   const projectByInvoiceId = new Map((invoices || []).map((invoice) => [invoice.id, invoice.project_id]));
 
-  const entries: CashBookEntry[] = [{
-    id: "OPENING_BALANCE",
-    date: `${filter?.year || new Date().getFullYear()}-01-01`,
-    description: "Saldo awal rekening",
-    debit: openingBal,
-    kredit: 0,
-    balance: openingBal,
-    category: "Saldo Awal",
-    needs_category: false,
-    type: "OPENING",
-    source_type: "CASH_OPENING_BALANCE",
-    can_edit: false,
-  }];
-
-  (expenses || []).forEach((e: any) => {
-    const amt = parseFloat(e.total_amount || "0") || 0;
-    entries.push({
-      id: e.id,
-      date: e.date ? new Date(e.date).toISOString().split("T")[0] : "",
-      number: e.number,
-      description: e.description,
-      debit: 0,
-      kredit: amt,
-      balance: 0,
-      category: e.category || "Perlu dikategorikan",
-      needs_category: e.needs_category || !e.category,
-      project_id: e.project_id,
-      sales_person_id: e.sales_person_id,
-      sales_person_name: e.sales_person_id ? salesPersonNameById.get(e.sales_person_id) || null : null,
-      type: "EXPENSE",
-      source_type: "CASH_BOOK_EXPENSE",
-      can_edit: e.source === "MANUAL",
-    });
-  });
-
-  (receipts || []).forEach((receipt: any) => entries.push({
-    id: receipt.id,
-    date: receipt.date ? new Date(receipt.date).toISOString().split("T")[0] : "",
-    description: receipt.description,
-    debit: Number(receipt.amount || 0),
-    kredit: 0,
-    balance: 0,
-    category: receipt.category || "Pemasukan Lainnya",
-    needs_category: false,
-    type: "INCOME",
-    source_type: "CASH_RECEIPT",
-    can_edit: true,
-  }));
-  (projectRevenues || []).forEach((revenue: any) => entries.push({
-    id: revenue.id,
-    date: revenue.date ? new Date(revenue.date).toISOString().split("T")[0] : "",
-    description: revenue.description,
-    debit: Number(revenue.amount || 0),
-    kredit: 0,
-    balance: 0,
-    category: "Pendapatan Proyek",
-    needs_category: false,
-    project_id: revenue.project_id,
-    type: "INCOME",
-    source_type: "PROJECT_REVENUE",
-    can_edit: revenue.source === "MANUAL",
-  }));
-  (invoicePayments || []).forEach((payment: any) => entries.push({
-    id: payment.id,
-    date: payment.payment_date ? new Date(payment.payment_date).toISOString().split("T")[0] : "",
-    description: `Pembayaran invoice${payment.reference ? ` • ${payment.reference}` : ""}`,
-    debit: Number(payment.amount || 0),
-    kredit: 0,
-    balance: 0,
-    category: "Pembayaran Invoice",
-    needs_category: false,
-    project_id: projectByInvoiceId.get(payment.invoice_id) || null,
-    type: "INCOME",
-    source_type: "INVOICE_PAYMENT",
-    can_edit: false,
-  }));
-
   const accountNames = new Map((accounts || []).map((account) => [account.id, account.name]));
-  (transfers || []).forEach((transfer: any) => {
-    const isIncoming = transfer.to_account_id === selectedAccount.id;
-    const otherAccountName = isIncoming
-      ? transfer.from_account_id
-        ? accountNames.get(transfer.from_account_id) || "Rekening perusahaan"
-        : transfer.from_account_name || "Sumber luar perusahaan"
-      : accountNames.get(transfer.to_account_id) || "Rekening perusahaan";
-    const amount = Number(transfer.amount || 0);
-    const transferDescription = isIncoming
-      ? `Pemindahan Dana dari ${otherAccountName}`
-      : `Pemindahan Dana ke ${otherAccountName}`;
-
-    entries.push({
-      id: `CASH_TRANSFER_${transfer.id}`,
-      date: transfer.date ? new Date(transfer.date).toISOString().split("T")[0] : "",
-      number: transfer.reference || undefined,
-      description: transfer.notes?.trim()
-        ? `${transferDescription} — ${transfer.notes.trim()}`
-        : transferDescription,
-      debit: isIncoming ? amount : 0,
-      kredit: isIncoming ? 0 : amount,
-      balance: 0,
-      category: "Pemindahan Dana",
-      needs_category: false,
-      type: "TRANSFER",
-      source_type: "CASH_TRANSFER",
-      can_edit: false,
-    });
-  });
-
-  (dividendDisbursements || []).forEach((disbursement: any) => {
-    const amount = Number(disbursement.amount || 0);
-    const description = `Pencairan dividen kepada ${disbursement.recipient_name}`;
-
-    entries.push({
-      id: `DIVIDEND_DISBURSEMENT_${disbursement.id}`,
-      date: disbursement.date ? new Date(disbursement.date).toISOString().split("T")[0] : "",
-      number: disbursement.reference || undefined,
-      description: disbursement.notes?.trim()
-        ? `${description} — ${disbursement.notes.trim()}`
-        : description,
-      debit: 0,
-      kredit: amount,
-      balance: 0,
-      category: "Pencairan Dividen",
-      needs_category: false,
-      type: "DIVIDEND",
-      source_type: "DIVIDEND_DISBURSEMENT",
-      can_edit: false,
-    });
-  });
-
-  entries.sort((a, b) => a.date.localeCompare(b.date));
-  let runningBalance = 0;
-  entries.forEach((entry) => {
-    runningBalance += entry.debit - entry.kredit;
-    entry.balance = runningBalance;
-  });
-  const currentBalance = runningBalance;
+  const { entries, currentBalance, openingBalance } = buildCashBookEntriesForAccount(
+    selectedAccount,
+    {
+      expenses,
+      cashReceipts: receipts,
+      projectRevenues,
+      invoicePayments,
+      transfers,
+      dividendDisbursements,
+      cashAdvances,
+      advanceCashReturns,
+      reimbursements,
+      accountNames,
+      salesPersonNameById,
+      projectByInvoiceId,
+      openingDate: `${filter?.year || new Date().getFullYear()}-01-01`,
+    },
+  );
 
   let filtered = entries;
   if (filter?.month) {
-    filtered = entries.filter((ent) => ent.type === "OPENING" || new Date(ent.date).getMonth() + 1 === filter.month);
+    filtered = entries.filter(
+      (ent) => ent.type === "OPENING" || Number(ent.date.slice(5, 7)) === filter.month
+    );
   }
 
   if (filter?.category && filter.category !== "ALL") {
@@ -319,7 +291,7 @@ export async function getCashBookTransactions(filter?: {
   return {
     entries: filtered.reverse(),
     currentBalance,
-    openingBalance: openingBal,
+    openingBalance,
     accounts: accounts || [],
   };
 }

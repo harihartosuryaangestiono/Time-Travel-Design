@@ -29,7 +29,14 @@ export interface CashBookEntry {
   sales_person_id?: string | null;
   sales_person_name?: string | null;
   projectName?: string | null;
-  type: "INCOME" | "EXPENSE" | "TRANSFER" | "DIVIDEND" | "OPENING";
+  type:
+    | "INCOME"
+    | "EXPENSE"
+    | "TRANSFER"
+    | "DIVIDEND"
+    | "ADVANCE"
+    | "REIMBURSEMENT"
+    | "OPENING";
   source_type:
     | "CASH_BOOK_EXPENSE"
     | "PROJECT_REVENUE"
@@ -37,6 +44,9 @@ export interface CashBookEntry {
     | "INVOICE_PAYMENT"
     | "CASH_TRANSFER"
     | "DIVIDEND_DISBURSEMENT"
+    | "CASH_ADVANCE_DISBURSEMENT"
+    | "CASH_ADVANCE_RETURN"
+    | "REIMBURSEMENT_PAYMENT"
     | "CASH_OPENING_BALANCE";
   can_edit: boolean;
 }

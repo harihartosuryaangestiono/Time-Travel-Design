@@ -86,6 +86,9 @@ export async function saveReimbursementRecord(input: ReimbursementInput) {
     });
 
     revalidatePath("/reimbursements");
+    revalidatePath("/cash-accounts");
+    revalidatePath("/cash-book");
+    revalidatePath("/dashboard");
     return data;
   } else {
     let docNumber = input.number;
@@ -123,6 +126,9 @@ export async function saveReimbursementRecord(input: ReimbursementInput) {
     });
 
     revalidatePath("/reimbursements");
+    revalidatePath("/cash-accounts");
+    revalidatePath("/cash-book");
+    revalidatePath("/dashboard");
     return data;
   }
 }
@@ -176,6 +182,9 @@ export async function approveReimbursement(id: string) {
   });
 
   revalidatePath("/reimbursements");
+  revalidatePath("/cash-accounts");
+  revalidatePath("/cash-book");
+  revalidatePath("/dashboard");
   return { success: true };
 }
 
@@ -200,5 +209,8 @@ export async function deleteReimbursementRecord(id: string) {
   });
 
   revalidatePath("/reimbursements");
+  revalidatePath("/cash-accounts");
+  revalidatePath("/cash-book");
+  revalidatePath("/dashboard");
   return { success: true };
 }
