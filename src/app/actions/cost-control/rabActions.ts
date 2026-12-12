@@ -747,6 +747,73 @@ export async function addCustomRabItem(input: {
   return rabItem;
 }
 
+export async function updateRabItem(input: {
+  item_id: string;
+  rab_id: string;
+  division: string;
+  sub_division?: string | null;
+  item_code?: string | null;
+  item_name: string;
+  unit: string;
+  volume: number;
+  material_unit_cost?: number;
+  labor_unit_cost?: number;
+  equipment_unit_cost?: number;
+}) {
+  const user = await requireAuthUser();
+  assertCanEditRab(user.role);
+  const supabase = await createClient();
+  await ensureRabEditable(input.rab_id, user.organizationId);
+
+  const division = input.division.trim();
+  const itemName = input.item_name.trim();
+  const unit = input.unit.trim();
+  if (!division) throw new Error("Divisi pekerjaan wajib diisi.");
+  if (!itemName) throw new Error("Nama item pekerjaan wajib diisi.");
+  if (!unit) throw new Error("Satuan pekerjaan wajib diisi.");
+  if (!Number.isFinite(input.volume) || input.volume <= 0) {
+    throw new Error("Volume item RAB harus berupa angka lebih besar dari 0.");
+  }
+
+  const mat = Number(input.material_unit_cost || 0);
+  const lab = Number(input.labor_unit_cost || 0);
+  const eq = Number(input.equipment_unit_cost || 0);
+  if (![mat, lab, eq].every((cost) => Number.isFinite(cost) && cost >= 0)) {
+    throw new Error("HPP material, upah, dan peralatan harus berupa angka valid dan tidak negatif.");
+  }
+
+  const unitHpp = mat + lab + eq;
+  const totalHpp = input.volume * unitHpp;
+
+  const { data: updatedItem, error } = await supabase
+    .from("rab_items")
+    .update({
+      division,
+      sub_division: input.sub_division?.trim() || null,
+      item_code: input.item_code?.trim() || null,
+      item_name: itemName,
+      unit,
+      volume: input.volume,
+      material_unit_cost: mat,
+      labor_unit_cost: lab,
+      equipment_unit_cost: eq,
+      unit_hpp: unitHpp,
+      total_hpp: totalHpp,
+    })
+    .eq("id", input.item_id)
+    .eq("rab_id", input.rab_id)
+    .eq("organization_id", user.organizationId)
+    .select()
+    .single();
+
+  if (error) throw new Error(`Gagal memperbarui item RAB: ${error.message}`);
+  if (!updatedItem) throw new Error("Item RAB tidak ditemukan.");
+
+  await recalculateRab(input.rab_id);
+  revalidatePath(`/cost-control/rab/${input.rab_id}`);
+  return updatedItem;
+}
+
 export async function deleteRabItem(itemId: string, rabId: string) {
   const user = await requireAuthUser();
   assertCanEditRab(user.role);

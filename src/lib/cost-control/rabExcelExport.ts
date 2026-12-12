@@ -1,4 +1,5 @@
 import type { CellStyle, WorkBook, WorkSheet } from "xlsx-js-style";
+import { groupDivisionItemsBySubDivision } from "./rabExportGrouping";
 
 export const RAB_BRAND_LOGO_PATH = "/images/logo-full-transparent.png";
 export const RAB_EXPORT_COLORS = {
@@ -40,6 +41,7 @@ export interface RabExcelExportInput {
     division: string;
     subtotalHpp: number;
     items: Array<{
+      sub_division?: string | null;
       item_name: string;
       unit: string;
       volume: number;
@@ -138,6 +140,7 @@ export function createRabExcelWorkbook(
   const fullWidthRows: number[] = [];
   const metadataRows: Array<{ row: number; left: boolean; right: boolean }> = [];
   const groupRows: number[] = [];
+  const subGroupRows: number[] = [];
   const subtotalRows: number[] = [];
   const itemRows: number[] = [];
   const itemRowHeights = new Map<number, number>();
@@ -189,18 +192,25 @@ export function createRabExcelWorkbook(
   groups.forEach((group, groupIndex) => {
     rows.push([String.fromCharCode(65 + groupIndex), group.division, "", "", "", ""]);
     groupRows.push(rows.length - 1);
-    group.items.forEach((item) => {
-      rows.push([
-        itemNumber++,
-        item.item_name,
-        item.volume,
-        item.unit,
-        item.unit_hpp,
-        item.total_hpp,
-      ]);
-      const itemRow = rows.length - 1;
-      itemRows.push(itemRow);
-      itemRowHeights.set(itemRow, estimateWrappedHeight(item.item_name, 56));
+    const subGroups = groupDivisionItemsBySubDivision(group.division, groupIndex, group.items);
+    subGroups.forEach((subGroup) => {
+      if (subGroup.heading) {
+        rows.push(["", subGroup.heading, "", "", "", ""]);
+        subGroupRows.push(rows.length - 1);
+      }
+      subGroup.items.forEach((item) => {
+        rows.push([
+          itemNumber++,
+          item.item_name,
+          item.volume,
+          item.unit,
+          item.unit_hpp,
+          item.total_hpp,
+        ]);
+        const itemRow = rows.length - 1;
+        itemRows.push(itemRow);
+        itemRowHeights.set(itemRow, estimateWrappedHeight(item.item_name, 56));
+      });
     });
     rows.push([`Subtotal ${group.division}`, "", "", "", "", group.subtotalHpp]);
     subtotalRows.push(rows.length - 1);
@@ -233,6 +243,7 @@ export function createRabExcelWorkbook(
       ...(right ? [{ s: { r: row, c: 3 }, e: { r: row, c: 5 } }] : []),
     ]),
     ...groupRows.map((row) => ({ s: { r: row, c: 1 }, e: { r: row, c: 5 } })),
+    ...subGroupRows.map((row) => ({ s: { r: row, c: 1 }, e: { r: row, c: 5 } })),
     ...subtotalRows.map((row) => ({ s: { r: row, c: 0 }, e: { r: row, c: 4 } })),
     ...summaryRows.map(({ row }) => ({ s: { r: row, c: 0 }, e: { r: row, c: 4 } })),
   ];
@@ -251,7 +262,8 @@ export function createRabExcelWorkbook(
           : metadataRows.some((metadata) => metadata.row === row) ? 30
             : row === tableHeaderRow ? 30
               : groupRows.includes(row) ? 23
-                : itemRowHeights.get(row) ?? (
+                : subGroupRows.includes(row) ? 21
+                  : itemRowHeights.get(row) ?? (
                   subtotalRows.includes(row) ? 23
                     : summaryRows.some((summary) => summary.row === row) ? 25
                       : 9
@@ -319,6 +331,15 @@ export function createRabExcelWorkbook(
         alignment: { horizontal: "center", vertical: "center" },
       };
     }
+  });
+
+  subGroupRows.forEach((row) => {
+    applyRowStyle(worksheet, row, 0, 5, {
+      font: { name: "Arial", sz: 9, bold: true, color: { rgb: COLORS.black } },
+      fill: fill("FAFAFA"),
+      alignment: { horizontal: "left", vertical: "center", wrapText: true },
+      border: CELL_BORDER,
+    });
   });
 
   itemRows.forEach((row) => {
@@ -469,10 +490,13 @@ function addPaginationBreaks(worksheet: import("exceljs").Worksheet, headerRow: 
   for (let rowNumber = headerRow + 1; rowNumber <= worksheet.rowCount; rowNumber += 1) {
     const row = worksheet.getRow(rowNumber);
     const firstCell = row.getCell(1).value;
+    const secondCell = row.getCell(2).value;
+    const thirdCell = row.getCell(3).value;
     const isCategory = typeof firstCell === "string" && /^[A-Z]$/.test(firstCell);
+    const isSubDivision = firstCell === "" && typeof secondCell === "string" && secondCell.length > 0 && thirdCell === "";
     const isSummaryStart = rowNumber === summaryStartRow;
     let keepBlockHeight = rowHeight(rowNumber);
-    if (isCategory) keepBlockHeight += rowHeight(rowNumber + 1);
+    if (isCategory || isSubDivision) keepBlockHeight += rowHeight(rowNumber + 1);
     if (isSummaryStart && summaryEndRow >= summaryStartRow) {
       keepBlockHeight = 0;
       for (let summaryRow = summaryStartRow; summaryRow <= summaryEndRow; summaryRow += 1) {

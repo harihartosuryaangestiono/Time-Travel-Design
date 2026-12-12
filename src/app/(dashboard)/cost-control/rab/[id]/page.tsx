@@ -31,12 +31,14 @@ import {
   getMasterAhspList,
   addAhspItemToRab,
   addCustomRabItem,
+  updateRabItem,
   deleteRabItem,
   recalculateRab,
   approveRabProject,
   createNewRabVersion,
   getRabOrganizationProfile,
   RabProjectItem,
+  RabWorkItem,
   MasterAhspItem,
   RabOrganizationProfile,
 } from "@/app/actions/cost-control/rabActions";
@@ -49,6 +51,7 @@ import {
   RAB_EXPORT_COLORS,
   RAB_BRAND_LOGO_PATH,
 } from "@/lib/cost-control/rabExcelExport";
+import { groupDivisionItemsBySubDivision } from "@/lib/cost-control/rabExportGrouping";
 
 function formatCurrency(amount: number) {
   return new Intl.NumberFormat("id-ID", {
@@ -100,9 +103,10 @@ export default function RabDetailWorksheetPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [isExportingExcel, setIsExportingExcel] = useState(false);
   const [pendingAction, setPendingAction] = useState<
-    "add-ahsp" | "add-custom" | "delete-item" | "save-margin" | "approve" | "revision" | "derive-rap" | null
+    "add-ahsp" | "add-custom" | "edit-item" | "delete-item" | "save-margin" | "approve" | "revision" | "derive-rap" | null
   >(null);
   const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
+  const [editingItem, setEditingItem] = useState<RabWorkItem | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -115,6 +119,17 @@ export default function RabDetailWorksheetPage() {
   const [showMarginModal, setShowMarginModal] = useState(false);
 
   // Forms
+  const [editItemForm, setEditItemForm] = useState({
+    division: "",
+    sub_division: "",
+    item_code: "",
+    item_name: "",
+    unit: "",
+    volume: 1,
+    material_unit_cost: 0,
+    labor_unit_cost: 0,
+    equipment_unit_cost: 0,
+  });
   const [ahspPickForm, setAhspPickForm] = useState({
     ahsp_id: "",
     category: "Pekerjaan Arsitektural",
@@ -212,16 +227,21 @@ export default function RabDetailWorksheetPage() {
 
   const printableDivisionGroups = useMemo(() => {
     let itemIndex = 1;
-    return divisionGroups.map((group) => ({
+    return divisionGroups.map((group, groupIndex) => ({
       ...group,
-      items: group.items.map((item) => ({
-        ...item,
-        printIndex: itemIndex++,
+      subGroups: groupDivisionItemsBySubDivision(group.division, groupIndex, group.items).map((subGroup) => ({
+        ...subGroup,
+        items: subGroup.items.map((item) => ({
+          ...item,
+          printIndex: itemIndex++,
+        })),
       })),
     }));
   }, [divisionGroups]);
-  const feeAmount = (rab?.overhead_amount || 0) + (rab?.contingency_amount || 0) + (rab?.profit_amount || 0);
-  const feePercentage = rab?.total_hpp ? (feeAmount / rab.total_hpp) * 100 : 0;
+  const totalSelling = useMemo(
+    () => divisionGroups.reduce((sum, group) => sum + group.subtotalSelling, 0),
+    [divisionGroups],
+  );
   const projectName = rab?.project?.name?.trim() || rab?.title.trim() || "";
   const printableMetadata = [
     { label: "Nomor RAB", value: rab?.rab_number || "" },
@@ -292,6 +312,55 @@ export default function RabDetailWorksheetPage() {
       setShowCustomItemModal(false);
     } catch (err: any) {
       setError(err?.message || "Gagal menambahkan item kustom.");
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const openEditItemModal = (item: RabWorkItem) => {
+    if (rab?.is_locked) {
+      alert("RAB yang telah disetujui (terkunci) tidak dapat diubah.");
+      return;
+    }
+    setEditingItem(item);
+    setEditItemForm({
+      division: item.division,
+      sub_division: item.sub_division || "",
+      item_code: item.item_code || "",
+      item_name: item.item_name,
+      unit: item.unit,
+      volume: item.volume,
+      material_unit_cost: item.material_unit_cost,
+      labor_unit_cost: item.labor_unit_cost,
+      equipment_unit_cost: item.equipment_unit_cost,
+    });
+  };
+
+  const handleUpdateItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingItem) return;
+    try {
+      if (!editItemForm.item_name.trim()) throw new Error("Nama item pekerjaan wajib diisi.");
+      setPendingAction("edit-item");
+      setError(null);
+      await updateRabItem({
+        item_id: editingItem.id,
+        rab_id: rabId,
+        division: editItemForm.division,
+        sub_division: editItemForm.sub_division,
+        item_code: editItemForm.item_code,
+        item_name: editItemForm.item_name,
+        unit: editItemForm.unit,
+        volume: Number(editItemForm.volume),
+        material_unit_cost: Number(editItemForm.material_unit_cost),
+        labor_unit_cost: Number(editItemForm.labor_unit_cost),
+        equipment_unit_cost: Number(editItemForm.equipment_unit_cost),
+      });
+      await fetchData();
+      setSuccessMsg("Item pekerjaan RAB berhasil diperbarui.");
+      setEditingItem(null);
+    } catch (err: any) {
+      setError(err?.message || "Gagal memperbarui item pekerjaan.");
     } finally {
       setPendingAction(null);
     }
@@ -566,6 +635,14 @@ export default function RabDetailWorksheetPage() {
             page-break-after: avoid;
           }
 
+          #rab-print-document .rab-print-subdivision {
+            background: #FAFAFA;
+            color: #${RAB_EXPORT_COLORS.black};
+            font-weight: 700;
+            break-after: avoid;
+            page-break-after: avoid;
+          }
+
           #rab-print-document .rab-print-first-item,
           #rab-print-document .rab-print-subtotal {
             break-before: avoid;
@@ -673,25 +750,35 @@ export default function RabDetailWorksheetPage() {
                       <td className="rab-print-center">{String.fromCharCode(65 + groupIndex)}</td>
                       <td colSpan={5} className="rab-print-description">{group.division}</td>
                     </tr>
-                    {group.items.map((item) => (
-                      <tr
-                        key={item.id}
-                        className={[
-                          "rab-print-item",
-                          item === group.items[0] ? "rab-print-first-item" : "",
-                        ].filter(Boolean).join(" ")}
-                      >
-                        <td className="rab-print-center">{item.printIndex}</td>
-                        <td className="rab-print-description">{item.item_name}</td>
-                        <td className="rab-print-number">{formatDocumentNumber(item.volume)}</td>
-                        <td className="rab-print-center">{item.unit}</td>
-                        <td className="rab-print-number">{formatDocumentCurrency(item.unit_hpp)}</td>
-                        <td className="rab-print-number">{formatDocumentCurrency(item.total_hpp)}</td>
-                      </tr>
+                    {group.subGroups.map((subGroup, subIndex) => (
+                      <Fragment key={`${group.division}-${subGroup.subDivision ?? "none"}-${subIndex}`}>
+                        {subGroup.heading && (
+                          <tr className="rab-print-subdivision">
+                            <td />
+                            <td colSpan={5} className="rab-print-description">{subGroup.heading}</td>
+                          </tr>
+                        )}
+                        {subGroup.items.map((item) => (
+                          <tr
+                            key={item.id}
+                            className={[
+                              "rab-print-item",
+                              item === subGroup.items[0] ? "rab-print-first-item" : "",
+                            ].filter(Boolean).join(" ")}
+                          >
+                            <td className="rab-print-center">{item.printIndex}</td>
+                            <td className="rab-print-description">{item.item_name}</td>
+                            <td className="rab-print-number">{formatDocumentNumber(item.volume)}</td>
+                            <td className="rab-print-center">{item.unit}</td>
+                            <td className="rab-print-number">{formatDocumentCurrency(item.unit_price)}</td>
+                            <td className="rab-print-number">{formatDocumentCurrency(item.total_price)}</td>
+                          </tr>
+                        ))}
+                      </Fragment>
                     ))}
                     <tr className="rab-print-subtotal">
                       <td colSpan={5}>Subtotal {group.division}</td>
-                      <td className="rab-print-number">{formatDocumentCurrency(group.subtotalHpp)}</td>
+                      <td className="rab-print-number">{formatDocumentCurrency(group.subtotalSelling)}</td>
                     </tr>
                   </Fragment>
                 ))}
@@ -700,14 +787,13 @@ export default function RabDetailWorksheetPage() {
 
             <table className="rab-print-summary">
               <tbody>
-                <tr><td>Total Semua Pekerjaan</td><td className="rab-print-number">{formatDocumentCurrency(rab.total_hpp)}</td></tr>
                 <tr>
-                  <td>Fee ({formatDocumentPercentage(feePercentage)}%)</td>
-                  <td className="rab-print-number">{formatDocumentCurrency(feeAmount)}</td>
+                  <td>Total Semua Pekerjaan</td>
+                  <td className="rab-print-number">{formatDocumentCurrency(totalSelling)}</td>
                 </tr>
                 {rab.tax_percentage > 0 && (
                   <tr>
-                    <td>Pajak Pertambahan Nilai (PPN {rab.tax_percentage}%)</td>
+                    <td>Termasuk PPN ({formatDocumentPercentage(rab.tax_percentage)}%)</td>
                     <td className="rab-print-number">{formatDocumentCurrency(rab.tax_amount)}</td>
                   </tr>
                 )}
@@ -970,7 +1056,7 @@ export default function RabDetailWorksheetPage() {
                       <th className="px-4 py-2.5 text-right font-medium text-zinc-700">Total HPP</th>
                       <th className="px-4 py-2.5 text-right font-bold text-zinc-950">Harga Satuan Jual</th>
                       <th className="px-4 py-2.5 text-right font-bold text-zinc-950">Total Penawaran</th>
-                      {!rab?.is_locked && <th className="px-4 py-2.5 text-center w-16">Aksi</th>}
+                      {!rab?.is_locked && <th className="px-4 py-2.5 text-center w-20">Aksi</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-100">
@@ -1005,18 +1091,32 @@ export default function RabDetailWorksheetPage() {
                             <td className="px-4 py-3 text-right font-bold text-emerald-800">{formatCurrency(item.total_price)}</td>
                             {!rab?.is_locked && (
                               <td className="px-4 py-3 text-center">
-                                <button
-                                  onClick={() => handleDeleteItem(item.id)}
-                                  disabled={pendingAction !== null}
-                                  aria-label="Hapus item pekerjaan"
-                                  className="text-zinc-400 hover:text-red-600 p-1 disabled:cursor-not-allowed disabled:opacity-50"
-                                >
-                                  {deletingItemId === item.id ? (
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                  ) : (
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  )}
-                                </button>
+                                <div className="inline-flex items-center justify-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditItemModal(item)}
+                                    disabled={pendingAction !== null}
+                                    aria-label="Edit item pekerjaan"
+                                    title="Edit item pekerjaan"
+                                    className="text-zinc-400 hover:text-zinc-900 p-1 disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    <Edit2 className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteItem(item.id)}
+                                    disabled={pendingAction !== null}
+                                    aria-label="Hapus item pekerjaan"
+                                    title="Hapus item pekerjaan"
+                                    className="text-zinc-400 hover:text-red-600 p-1 disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    {deletingItemId === item.id ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                </div>
                               </td>
                             )}
                           </tr>
@@ -1460,6 +1560,188 @@ export default function RabDetailWorksheetPage() {
                       Menghitung ulang...
                     </>
                   ) : "Simpan & Rekalkulasi"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4: EDIT ITEM PEKERJAAN */}
+      {editingItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-zinc-100 pb-4">
+              <div>
+                <h3 className="text-base font-bold text-zinc-950">Edit Item Pekerjaan RAB</h3>
+                <p className="text-xs text-zinc-500">Perbarui divisi, sub-divisi, volume, atau biaya HPP item</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                disabled={pendingAction !== null}
+                className="text-zinc-400 hover:text-zinc-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateItem} className="mt-4 space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700">Divisi Pekerjaan</label>
+                  <input
+                    type="text"
+                    value={editItemForm.division}
+                    onChange={(e) => setEditItemForm({ ...editItemForm, division: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 font-semibold outline-none focus:border-zinc-400"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700">Sub-Divisi / Zona (Opsional)</label>
+                  <input
+                    type="text"
+                    placeholder="Contoh: Lantai 1"
+                    value={editItemForm.sub_division}
+                    onChange={(e) => setEditItemForm({ ...editItemForm, sub_division: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-zinc-700">Uraian Nama Pekerjaan</label>
+                <input
+                  type="text"
+                  value={editItemForm.item_name}
+                  onChange={(e) => setEditItemForm({ ...editItemForm, item_name: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700">Kode Item (Opsional)</label>
+                  <input
+                    type="text"
+                    value={editItemForm.item_code}
+                    onChange={(e) => setEditItemForm({ ...editItemForm, item_code: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700">Volume</label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.0001"
+                    value={editItemForm.volume}
+                    onChange={(e) => setEditItemForm({ ...editItemForm, volume: Number(e.target.value) })}
+                    className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 font-bold outline-none focus:border-zinc-400"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700">Satuan</label>
+                  <input
+                    type="text"
+                    value={editItemForm.unit}
+                    onChange={(e) => setEditItemForm({ ...editItemForm, unit: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700">HPP Material (Rp)</label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={editItemForm.material_unit_cost}
+                    onChange={(e) => setEditItemForm({ ...editItemForm, material_unit_cost: Number(e.target.value) })}
+                    className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700">HPP Upah (Rp)</label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={editItemForm.labor_unit_cost}
+                    onChange={(e) => setEditItemForm({ ...editItemForm, labor_unit_cost: Number(e.target.value) })}
+                    className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700">HPP Alat (Rp)</label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={editItemForm.equipment_unit_cost}
+                    onChange={(e) => setEditItemForm({ ...editItemForm, equipment_unit_cost: Number(e.target.value) })}
+                    className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 text-xs text-zinc-600 space-y-1">
+                <div className="flex items-center justify-between">
+                  <span>HPP Satuan:</span>
+                  <strong className="text-zinc-900">
+                    {formatCurrency(
+                      Number(editItemForm.material_unit_cost || 0) +
+                      Number(editItemForm.labor_unit_cost || 0) +
+                      Number(editItemForm.equipment_unit_cost || 0),
+                    )}
+                  </strong>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Total HPP Item:</span>
+                  <strong className="text-zinc-900">
+                    {formatCurrency(
+                      Number(editItemForm.volume || 0) * (
+                        Number(editItemForm.material_unit_cost || 0) +
+                        Number(editItemForm.labor_unit_cost || 0) +
+                        Number(editItemForm.equipment_unit_cost || 0)
+                      ),
+                    )}
+                  </strong>
+                </div>
+                {editingItem.components && editingItem.components.length > 0 && (
+                  <p className="pt-1 text-[11px] text-zinc-500">
+                    Item ini berasal dari katalog AHSP; perubahan pada HPP satuan akan langsung menghitung ulang total RAB tanpa mengubah rincian koefisien AHSP.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-zinc-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingItem(null)}
+                  disabled={pendingAction !== null}
+                  className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={pendingAction !== null}
+                  aria-busy={pendingAction === "edit-item"}
+                  className="inline-flex min-w-36 items-center justify-center gap-2 rounded-xl bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-black disabled:cursor-not-allowed disabled:opacity-70"
+                >
+                  {pendingAction === "edit-item" ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Menyimpan...
+                    </>
+                  ) : "Simpan Perubahan"}
                 </button>
               </div>
             </form>

@@ -397,6 +397,157 @@ export async function deleteMasterMaterial(id: string) {
   return { success: true };
 }
 
+export async function updateMaterialPriceHistory(
+  historyId: string,
+  input: {
+    vendor_name?: string;
+    unit_price: number;
+    purchase_date?: string;
+    notes?: string | null;
+  },
+) {
+  const user = await requireAuthUser();
+  assertRole(user.role, MATERIAL_MASTER_EDITOR_ROLES, "Anda tidak memiliki izin untuk mengubah harga material.");
+  if (!Number.isFinite(input.unit_price) || input.unit_price <= 0) {
+    throw new Error("Harga satuan harus berupa angka lebih besar dari 0.");
+  }
+
+  const supabase = await createClient();
+  const { data: existing, error: fetchError } = await supabase
+    .from("material_price_history")
+    .select("*")
+    .eq("id", historyId)
+    .eq("organization_id", user.organizationId)
+    .maybeSingle();
+
+  if (fetchError) throw new Error(`Gagal memuat catatan harga material: ${fetchError.message}`);
+  if (!existing) throw new Error("Catatan harga material tidak ditemukan.");
+
+  const vendorName = input.vendor_name !== undefined ? input.vendor_name.trim() : String(existing.vendor_name || "").trim();
+  if (!vendorName) throw new Error("Nama toko / supplier material wajib diisi.");
+
+  const quantity = Number(existing.quantity || 1);
+  const taxAmount = Number(existing.tax_amount || 0);
+  const totalPrice = quantity * input.unit_price + taxAmount;
+  const purchaseDate = input.purchase_date ? new Date(input.purchase_date).toISOString() : existing.purchase_date;
+  if (!purchaseDate || Number.isNaN(new Date(purchaseDate).getTime())) {
+    throw new Error("Tanggal harga material tidak valid.");
+  }
+  const notes = input.notes !== undefined ? (input.notes?.trim() || null) : existing.notes;
+
+  const { data: updatedRow, error: updateError } = await supabase
+    .from("material_price_history")
+    .update({
+      vendor_name: vendorName,
+      unit_price: input.unit_price,
+      total_price: totalPrice,
+      purchase_date: purchaseDate,
+      notes,
+    })
+    .eq("id", historyId)
+    .eq("organization_id", user.organizationId)
+    .select(`
+      *,
+      material:master_materials(name, code, category, usage_unit),
+      project:projects(name, code)
+    `)
+    .maybeSingle();
+
+  let savedRow = updatedRow;
+
+  if (!savedRow) {
+    // Fallback if UPDATE RLS migration has not been applied yet: replace non-expense survey record via INSERT + DELETE
+    if (user.role === "OWNER" && !existing.expense_id) {
+      const { data: insertedRow, error: insertError } = await supabase
+        .from("material_price_history")
+        .insert({
+          organization_id: user.organizationId,
+          material_id: existing.material_id,
+          vendor_id: existing.vendor_id,
+          vendor_name: vendorName,
+          project_id: existing.project_id,
+          expense_id: existing.expense_id,
+          purchase_date: purchaseDate,
+          document_number: existing.document_number,
+          quantity,
+          unit: existing.unit,
+          unit_price: input.unit_price,
+          tax_amount: taxAmount,
+          total_price: totalPrice,
+          notes,
+          created_by: existing.created_by || user.id,
+        })
+        .select(`
+          *,
+          material:master_materials(name, code, category, usage_unit),
+          project:projects(name, code)
+        `)
+        .single();
+
+      if (insertError || !insertedRow) {
+        throw new Error(`Gagal memperbarui catatan harga toko: ${insertError?.message || updateError?.message || "Akses ditolak."}`);
+      }
+
+      const { error: deleteOldError } = await supabase
+        .from("material_price_history")
+        .delete()
+        .eq("id", historyId)
+        .eq("organization_id", user.organizationId);
+
+      if (deleteOldError) {
+        await supabase
+          .from("material_price_history")
+          .delete()
+          .eq("id", insertedRow.id)
+          .eq("organization_id", user.organizationId);
+        throw new Error(`Gagal mengganti catatan harga lama: ${deleteOldError.message}`);
+      }
+
+      savedRow = insertedRow;
+    } else {
+      throw new Error(`Gagal memperbarui catatan harga toko: ${updateError?.message || "Kebijakan UPDATE belum aktif pada database."}`);
+    }
+  }
+
+  // Sync master_materials summary fields cleanly
+  const { data: allMaterialPrices } = await supabase
+    .from("material_price_history")
+    .select("unit_price")
+    .eq("organization_id", user.organizationId)
+    .eq("material_id", existing.material_id);
+
+  const summary = summarizeMaterialPrices(
+    (allMaterialPrices || []).map((row) => Number(row.unit_price)),
+  );
+  await supabase
+    .from("master_materials")
+    .update({
+      standard_price: summary.averagePrice,
+      min_price: summary.minPrice,
+      max_price: summary.maxPrice,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", existing.material_id)
+    .eq("organization_id", user.organizationId);
+
+  await logAudit(user, {
+    action: "UPDATE_MATERIAL_PRICE_HISTORY",
+    entityType: "material_price_history",
+    entityId: savedRow.id,
+    metadata: {
+      material_id: existing.material_id,
+      vendor_name: vendorName,
+      unit_price: input.unit_price,
+    },
+  });
+
+  revalidatePath("/cost-control/material-prices");
+  revalidatePath("/cost-control/material-recap");
+  revalidatePath("/cost-control/ahsp");
+  revalidatePath("/cost-control/rab");
+  return savedRow;
+}
+
 export async function deleteMaterialPriceHistory(historyId: string) {
   const user = await requireAuthUser();
   assertRole(user.role, MATERIAL_MASTER_EDITOR_ROLES, "Anda tidak memiliki izin untuk menghapus catatan harga material.");

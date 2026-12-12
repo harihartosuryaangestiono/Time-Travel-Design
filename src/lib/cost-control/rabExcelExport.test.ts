@@ -204,4 +204,70 @@ describe("RAB Excel export", () => {
     expect(worksheet?.getCell("C1").value).toContain("Jl. Contoh No. 123");
     expect(worksheet?.getCell("C1").alignment.horizontal).toBe("left");
   });
+
+  it("renders sub-division headings under each division when sub_division is present", () => {
+    const input: RabExcelExportInput = {
+      ...sampleRab,
+      groups: [
+        {
+          division: "I. PEKERJAAN PERSIAPAN DAN BONGKARAN",
+          subtotalHpp: 4_891_500,
+          items: [
+            {
+              sub_division: "Lantai 1",
+              item_name: "Pembongkaran Dinding Partisi Gypsum",
+              unit: "m2",
+              volume: 90.75,
+              unit_hpp: 30_000,
+              total_hpp: 2_722_500,
+            },
+            {
+              sub_division: "Lantai 1",
+              item_name: "Pembongkaran Pintu dan Kusen",
+              unit: "m2",
+              volume: 4,
+              unit_hpp: 90_000,
+              total_hpp: 360_000,
+            },
+            {
+              sub_division: "Lantai 2",
+              item_name: "Pembongkaran Dinding Partisi Gypsum",
+              unit: "m2",
+              volume: 60.3,
+              unit_hpp: 30_000,
+              total_hpp: 1_809_000,
+            },
+          ],
+        },
+        {
+          division: "II. Pekerjaan Struktur",
+          subtotalHpp: 1_000_000,
+          items: [
+            {
+              sub_division: "Lantai 1",
+              item_name: "Cor Kolom Praktis",
+              unit: "m3",
+              volume: 1,
+              unit_hpp: 1_000_000,
+              total_hpp: 1_000_000,
+            },
+          ],
+        },
+      ],
+    };
+
+    const workbook = createRabExcelWorkbook(input, XLSX);
+    const values = getWorksheetValues(workbook);
+    const sub1Index = values.findIndex((row) => row[1] === "I.I Lantai 1");
+    const sub2Index = values.findIndex((row) => row[1] === "I.II Lantai 2");
+    const sub3Index = values.findIndex((row) => row[1] === "II.I Lantai 1");
+
+    expect(sub1Index).toBeGreaterThan(-1);
+    expect(sub2Index).toBeGreaterThan(sub1Index);
+    expect(sub3Index).toBeGreaterThan(sub2Index);
+    expect(values[sub1Index + 1][0]).toBe(1);
+    expect(values[sub1Index + 2][0]).toBe(2);
+    expect(values[sub2Index + 1][0]).toBe(3);
+    expect(values[sub3Index + 1][0]).toBe(4);
+  });
 });

@@ -31,6 +31,7 @@ import {
   getMaterialPriceAnalytics,
   createMasterMaterial,
   updateMasterMaterial,
+  updateMaterialPriceHistory,
   deleteMasterMaterial,
   deleteMaterialPriceHistory,
   recordMaterialPurchase,
@@ -84,6 +85,25 @@ export default function MaterialPricesPage() {
   // Modals
   const [showAddMaterialModal, setShowAddMaterialModal] = useState(false);
   const [editingMaterial, setEditingMaterial] = useState<MasterMaterialItem | null>(null);
+  const [editingMaterialPrices, setEditingMaterialPrices] = useState<
+    Array<{
+      id: string;
+      vendor_name: string;
+      purchase_date: string;
+      unit_price: number;
+      original_unit_price: number;
+      original_vendor_name: string;
+      notes?: string | null;
+    }>
+  >([]);
+  const [loadingEditPrices, setLoadingEditPrices] = useState(false);
+  const [editingStorePrice, setEditingStorePrice] = useState<MaterialPriceHistoryItem | null>(null);
+  const [editStorePriceForm, setEditStorePriceForm] = useState({
+    vendor_name: "",
+    unit_price: 0,
+    purchase_date: "",
+    notes: "",
+  });
   const [showRecordPurchaseModal, setShowRecordPurchaseModal] = useState(false);
   const [showAddStorePriceModal, setShowAddStorePriceModal] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{
@@ -299,6 +319,8 @@ export default function MaterialPricesPage() {
 
   const handleOpenAddMaterial = () => {
     setEditingMaterial(null);
+    setEditingMaterialPrices([]);
+    setLoadingEditPrices(false);
     setNewMaterialForm({
       code: `MAT-${Math.floor(100 + Math.random() * 900)}`,
       name: "",
@@ -318,9 +340,21 @@ export default function MaterialPricesPage() {
     setShowAddMaterialModal(true);
   };
 
-  const handleOpenEditMaterial = (mat: MasterMaterialItem, e?: React.MouseEvent) => {
+  const handleOpenEditMaterial = async (mat: MasterMaterialItem, e?: React.MouseEvent) => {
     e?.stopPropagation();
     setEditingMaterial(mat);
+    const localPrices = history
+      .filter((h) => h.material_id === mat.id)
+      .map((h) => ({
+        id: h.id,
+        vendor_name: h.vendor_name,
+        purchase_date: h.purchase_date,
+        unit_price: h.unit_price,
+        original_unit_price: h.unit_price,
+        original_vendor_name: h.vendor_name,
+        notes: h.notes,
+      }));
+    setEditingMaterialPrices(localPrices);
     setNewMaterialForm({
       code: mat.code,
       name: mat.name,
@@ -338,6 +372,69 @@ export default function MaterialPricesPage() {
       initial_price: 0,
     });
     setShowAddMaterialModal(true);
+
+    try {
+      setLoadingEditPrices(true);
+      const serverPrices = await getMaterialPriceHistory({ materialId: mat.id });
+      setEditingMaterial((current) => {
+        if (current?.id === mat.id) {
+          setEditingMaterialPrices(
+            serverPrices.map((h) => ({
+              id: h.id,
+              vendor_name: h.vendor_name,
+              purchase_date: h.purchase_date,
+              unit_price: h.unit_price,
+              original_unit_price: h.unit_price,
+              original_vendor_name: h.vendor_name,
+              notes: h.notes,
+            })),
+          );
+        }
+        return current;
+      });
+    } catch {
+      // Keep locally loaded prices if background refresh fails
+    } finally {
+      setLoadingEditPrices(false);
+    }
+  };
+
+  const handleOpenEditStorePrice = (row: MaterialPriceHistoryItem, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setEditingStorePrice(row);
+    setEditStorePriceForm({
+      vendor_name: row.vendor_name,
+      unit_price: row.unit_price,
+      purchase_date: row.purchase_date.slice(0, 10),
+      notes: row.notes || "",
+    });
+  };
+
+  const handleUpdateStorePrice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStorePrice || pendingAction) return;
+    try {
+      setPendingAction("store-price");
+      if (!editStorePriceForm.vendor_name.trim()) throw new Error("Nama toko / supplier wajib diisi.");
+      if (!Number.isFinite(editStorePriceForm.unit_price) || editStorePriceForm.unit_price <= 0) {
+        throw new Error("Harga satuan harus lebih besar dari Rp 0.");
+      }
+      await updateMaterialPriceHistory(editingStorePrice.id, {
+        vendor_name: editStorePriceForm.vendor_name.trim(),
+        unit_price: Number(editStorePriceForm.unit_price),
+        purchase_date: editStorePriceForm.purchase_date,
+        notes: editStorePriceForm.notes,
+      });
+      setSuccessMsg(
+        `Harga "${editStorePriceForm.vendor_name}" berhasil diperbarui menjadi ${formatCurrency(Number(editStorePriceForm.unit_price))}.`,
+      );
+      setEditingStorePrice(null);
+      fetchData();
+    } catch (err: any) {
+      setError(err?.message || "Gagal memperbarui harga toko.");
+    } finally {
+      setPendingAction(null);
+    }
   };
 
   const handleDeleteMaterial = (id: string, name: string, e?: React.MouseEvent) => {
@@ -371,7 +468,42 @@ export default function MaterialPricesPage() {
       };
 
       if (editingMaterial) {
-        await updateMasterMaterial(editingMaterial.id, payload);
+        const modifiedPrices = editingMaterialPrices.filter(
+          (entry) =>
+            entry.unit_price !== entry.original_unit_price ||
+            entry.vendor_name.trim() !== entry.original_vendor_name,
+        );
+        for (const entry of modifiedPrices) {
+          if (!entry.vendor_name.trim()) {
+            throw new Error("Nama toko / supplier material wajib diisi.");
+          }
+          if (!Number.isFinite(entry.unit_price) || entry.unit_price <= 0) {
+            throw new Error(`Harga satuan untuk "${entry.vendor_name}" harus lebih besar dari Rp 0.`);
+          }
+        }
+
+        const priceSummary = summarizeMaterialPrices(editingMaterialPrices.map((entry) => Number(entry.unit_price)));
+        const nextStdPrice = editingMaterialPrices.length > 0 ? priceSummary.averagePrice : stdPrice;
+        const nextMinPrice = editingMaterialPrices.length > 0
+          ? priceSummary.minPrice
+          : (nextStdPrice > 0 ? nextStdPrice * 0.9 : 0);
+        const nextMaxPrice = editingMaterialPrices.length > 0
+          ? priceSummary.maxPrice
+          : (nextStdPrice > 0 ? nextStdPrice * 1.15 : 0);
+
+        await updateMasterMaterial(editingMaterial.id, {
+          ...payload,
+          standard_price: nextStdPrice,
+          min_price: nextMinPrice,
+          max_price: nextMaxPrice,
+        });
+
+        for (const entry of modifiedPrices) {
+          await updateMaterialPriceHistory(entry.id, {
+            vendor_name: entry.vendor_name.trim(),
+            unit_price: Number(entry.unit_price),
+          });
+        }
         setSuccessMsg(`Material "${newMaterialForm.name}" berhasil diperbarui.`);
       } else {
         await createMasterMaterial(payload);
@@ -828,9 +960,20 @@ export default function MaterialPricesPage() {
                               </span>
                               <button
                                 type="button"
+                                onClick={(e) => {
+                                  const row = history.find((item) => item.id === st.id);
+                                  if (row) handleOpenEditStorePrice(row, e);
+                                }}
+                                title={`Edit harga toko ${st.vendor}`}
+                                className="rounded-md p-1 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-900 transition ml-1"
+                              >
+                                <Edit2 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
                                 onClick={(e) => handleDeleteHistory(st.id, st.vendor, e)}
                                 title={`Hapus harga toko ${st.vendor}`}
-                                className="rounded-md p-1 text-zinc-300 hover:bg-red-50 hover:text-red-600 transition ml-1"
+                                className="rounded-md p-1 text-zinc-300 hover:bg-red-50 hover:text-red-600 transition"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
@@ -890,7 +1033,7 @@ export default function MaterialPricesPage() {
                     <th className="px-4 py-3 text-right">Kuantitas</th>
                     <th className="px-4 py-3 text-right">Harga Satuan</th>
                     <th className="px-4 py-3 text-right">Total Transaksi</th>
-                    <th className="px-3 py-3 text-center w-10">Aksi</th>
+                    <th className="px-3 py-3 text-center w-20">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
@@ -936,14 +1079,24 @@ export default function MaterialPricesPage() {
                             {formatCurrency(row.total_price)}
                           </td>
                           <td className="px-3 py-3 text-center">
-                            <button
-                              type="button"
-                              onClick={(e) => handleDeleteHistory(row.id, row.vendor_name, e)}
-                              title={`Hapus riwayat harga ${row.vendor_name}`}
-                              className="rounded-md p-1 text-zinc-300 hover:bg-red-50 hover:text-red-600 transition"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            <div className="inline-flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={(e) => handleOpenEditStorePrice(row, e)}
+                                title={`Edit harga ${row.vendor_name}`}
+                                className="rounded-md p-1 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-900 transition"
+                              >
+                                <Edit2 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => handleDeleteHistory(row.id, row.vendor_name, e)}
+                                title={`Hapus riwayat harga ${row.vendor_name}`}
+                                className="rounded-md p-1 text-zinc-300 hover:bg-red-50 hover:text-red-600 transition"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))
@@ -1077,8 +1230,82 @@ export default function MaterialPricesPage() {
                 </details>
               </div>
 
-              {/* Input Toko Pertama (Hanya saat pembuatan baru) */}
-              {!editingMaterial && (
+              {/* Input / Edit Harga Material */}
+              {editingMaterial ? (
+                <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-zinc-900">Harga Material ({newMaterialForm.purchase_unit || "unit"})</span>
+                    {editingMaterialPrices.length > 0 && (
+                      <span className="text-[11px] font-semibold text-emerald-700">
+                        Titik tengah: {formatCurrency(summarizeMaterialPrices(editingMaterialPrices.map((p) => Number(p.unit_price))).averagePrice)}
+                      </span>
+                    )}
+                  </div>
+
+                  {loadingEditPrices && editingMaterialPrices.length === 0 ? (
+                    <div className="flex items-center gap-2 text-xs text-zinc-500 py-1">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Memuat daftar harga toko...
+                    </div>
+                  ) : editingMaterialPrices.length > 0 ? (
+                    <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                      {editingMaterialPrices.map((entry, idx) => (
+                        <div key={entry.id} className="grid grid-cols-12 gap-2 items-center rounded-lg border border-zinc-200 bg-white p-2">
+                          <div className="col-span-7">
+                            <label className="text-[10px] font-semibold text-zinc-500 block">
+                              Toko / Supplier ({new Date(entry.purchase_date).toLocaleDateString("id-ID")})
+                            </label>
+                            <input
+                              type="text"
+                              value={entry.vendor_name}
+                              onChange={(e) => {
+                                const next = [...editingMaterialPrices];
+                                next[idx] = { ...entry, vendor_name: e.target.value };
+                                setEditingMaterialPrices(next);
+                              }}
+                              className="mt-0.5 w-full rounded-lg border border-zinc-200 px-2 py-1 text-xs font-medium text-zinc-900 outline-none focus:border-zinc-400"
+                              required
+                            />
+                          </div>
+                          <div className="col-span-5">
+                            <label className="text-[10px] font-semibold text-zinc-500 block">
+                              Harga / {newMaterialForm.purchase_unit || "unit"} (Rp)
+                            </label>
+                            <input
+                              type="number"
+                              min="1"
+                              step="any"
+                              value={entry.unit_price || ""}
+                              onChange={(e) => {
+                                const next = [...editingMaterialPrices];
+                                next[idx] = { ...entry, unit_price: Number(e.target.value) };
+                                setEditingMaterialPrices(next);
+                              }}
+                              className="mt-0.5 w-full rounded-lg border border-zinc-200 px-2 py-1 text-xs font-bold text-zinc-900 outline-none focus:border-zinc-400"
+                              required
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="text-[11px] font-semibold text-zinc-700">
+                        Harga Standar ({newMaterialForm.purchase_unit || "unit"}) (Rp)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        placeholder="Contoh: 650000"
+                        value={newMaterialForm.standard_price || ""}
+                        onChange={(e) => setNewMaterialForm({ ...newMaterialForm, standard_price: Number(e.target.value) })}
+                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-white p-2 text-xs font-bold text-zinc-900 outline-none focus:border-zinc-400"
+                      />
+                    </div>
+                  )}
+                </div>
+              ) : (
                 <div className="rounded-xl border border-dashed border-emerald-300 bg-emerald-50/50 p-3 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-emerald-950">Catat Harga Toko Pertama (Opsional)</span>
@@ -1435,6 +1662,104 @@ export default function MaterialPricesPage() {
           </div>
         </div>
       )}
+      {/* MODAL 4: EDIT HARGA TOKO / RIWAYAT HARGA */}
+      {editingStorePrice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-zinc-100 pb-4">
+              <div>
+                <h3 className="text-base font-bold text-zinc-950">Edit Harga Toko Material</h3>
+                <p className="text-xs text-zinc-500">
+                  {editingStorePrice.material?.name || "Material"} ({editingStorePrice.unit})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingStorePrice(null)}
+                disabled={pendingAction === "store-price"}
+                className="text-zinc-400 hover:text-zinc-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateStorePrice} className="mt-4 space-y-4">
+              <div>
+                <label className="text-xs font-semibold text-zinc-700">Nama Toko Bangunan / Supplier</label>
+                <input
+                  type="text"
+                  value={editStorePriceForm.vendor_name}
+                  onChange={(e) => setEditStorePriceForm({ ...editStorePriceForm, vendor_name: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700">
+                    Harga Satuan (Rp / {editingStorePrice.unit})
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="any"
+                    value={editStorePriceForm.unit_price || ""}
+                    onChange={(e) =>
+                      setEditStorePriceForm({ ...editStorePriceForm, unit_price: Number(e.target.value) })
+                    }
+                    className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs font-bold text-zinc-900 outline-none focus:border-zinc-400"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700">Tanggal Survei / Beli</label>
+                  <input
+                    type="date"
+                    value={editStorePriceForm.purchase_date}
+                    onChange={(e) =>
+                      setEditStorePriceForm({ ...editStorePriceForm, purchase_date: e.target.value })
+                    }
+                    className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-zinc-700">Catatan Tambahan (Opsional)</label>
+                <input
+                  type="text"
+                  value={editStorePriceForm.notes}
+                  onChange={(e) => setEditStorePriceForm({ ...editStorePriceForm, notes: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-zinc-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingStorePrice(null)}
+                  disabled={pendingAction === "store-price"}
+                  className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={pendingAction !== null}
+                  aria-busy={pendingAction === "store-price"}
+                  className="inline-flex items-center gap-2 rounded-xl bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-black transition shadow-xs disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {pendingAction === "store-price" && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {pendingAction === "store-price" ? "Menyimpan..." : "Simpan Perubahan Harga"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Dialog Konfirmasi Hapus Branded Modern */}
       <DeleteConfirmDialog
         isOpen={!!deleteTarget}
