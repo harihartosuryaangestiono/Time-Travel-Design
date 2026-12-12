@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback, useMemo } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ClipboardCheck,
   Plus,
@@ -39,6 +40,7 @@ function formatCurrency(amount: number) {
 }
 
 export default function RapListPage() {
+  const router = useRouter();
   const [rapList, setRapList] = useState<RapProjectItem[]>([]);
   const [approvedRabs, setApprovedRabs] = useState<RabProjectItem[]>([]);
   const [projects, setProjects] = useState<Array<{ id: string; name: string; code: string }>>([]);
@@ -106,12 +108,12 @@ export default function RapListPage() {
     try {
       setIsDeriving(true);
       if (!deriveForm.rab_id) throw new Error("Pilih RAB acuan.");
-      await createRapFromRab(deriveForm.rab_id, {
+      const createdRap = await createRapFromRab(deriveForm.rab_id, {
         targetSavingsPercent: Number(deriveForm.targetSavingsPercent),
       });
       setSuccessMsg("RAP pelaksanaan berhasil diturunkan dari RAB.");
       setShowDeriveModal(false);
-      fetchData();
+      router.push(`/cost-control/rap/${createdRap.id}`);
     } catch (err: any) {
       setError(err?.message || "Gagal menurunkan RAP.");
     } finally {

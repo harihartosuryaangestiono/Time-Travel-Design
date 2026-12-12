@@ -670,7 +670,15 @@ export async function addAhspItemToRab(input: {
       rab_item_id: rabItem.id,
       ...c,
     }));
-    await supabase.from("rab_item_components").insert(itemComps);
+    const { error: compErr } = await supabase.from("rab_item_components").insert(itemComps);
+    if (compErr) {
+      await supabase
+        .from("rab_items")
+        .delete()
+        .eq("id", rabItem.id)
+        .eq("organization_id", user.organizationId);
+      throw new Error(`Gagal menyimpan rincian komponen AHSP ke RAB: ${compErr.message}`);
+    }
   }
 
   // Recalculate RAB totals
@@ -903,7 +911,10 @@ export async function createNewRabVersion(rabId: string) {
         unit_price: c.unit_price,
         subtotal: c.subtotal,
       }));
-      await supabase.from("rab_item_components").insert(clonedComps);
+      const { error: cloneCompErr } = await supabase.from("rab_item_components").insert(clonedComps);
+      if (cloneCompErr) {
+        throw new Error(`Gagal menyalin komponen AHSP ke revisi RAB: ${cloneCompErr.message}`);
+      }
     }
   }
 

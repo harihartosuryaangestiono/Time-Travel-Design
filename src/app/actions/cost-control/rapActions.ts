@@ -4,6 +4,12 @@ import { revalidatePath } from "next/cache";
 import { requireAuthUser } from "@/lib/auth/auth";
 import { createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit/auditLogger";
+import { convertMaterialQuantityToUsageUnit } from "@/lib/cost-control/materialUnits";
+import {
+  buildRapTakeoff,
+  type MaterialTakeoffBreakdown,
+  type RawRabComponentRow,
+} from "@/lib/cost-control/rapTakeoff";
 
 const RAP_EDITOR_ROLES = ["OWNER", "FINANCE", "PROJECT_MANAGER"];
 
@@ -36,6 +42,7 @@ export interface ProjectMaterialTakeoffItem {
   unit_price: number;
   total_cost: number;
   used_in_items: string[];
+  breakdowns: MaterialTakeoffBreakdown[];
 }
 
 export interface ProjectLaborTakeoffItem {
@@ -151,7 +158,10 @@ export async function getRapProjects(projectId?: string): Promise<RapProjectItem
   }));
 }
 
-export async function getRapProjectDetail(rapId: string): Promise<RapProjectItem> {
+export async function getRapProjectDetail(
+  rapId: string,
+  options?: { wastePercent?: number },
+): Promise<RapProjectItem> {
   const user = await requireAuthUser();
   const supabase = await createClient();
 
@@ -170,134 +180,197 @@ export async function getRapProjectDetail(rapId: string): Promise<RapProjectItem
   if (error || !rap) throw new Error(`RAP tidak ditemukan: ${error?.message}`);
 
   const rawItems = rap.items || [];
-  const rabItemIds = rawItems.map((i: any) => i.rab_item_id).filter(Boolean);
+  const rabItemIds = Array.from(
+    new Set(rawItems.map((i: any) => i.rab_item_id).filter(Boolean)),
+  ) as string[];
 
-  let componentsByRabItemId: Record<string, any[]> = {};
+  const componentsByRabItemId: Record<string, RawRabComponentRow[]> = {};
   if (rabItemIds.length > 0) {
-    const { data: comps } = await supabase
-      .from("rab_item_components")
-      .select("*")
-      .in("rab_item_id", rabItemIds);
+    const [{ data: comps, error: compsError }, { data: rabItemsMeta, error: rabItemsError }] =
+      await Promise.all([
+        supabase
+          .from("rab_item_components")
+          .select("*")
+          .in("rab_item_id", rabItemIds),
+        supabase
+          .from("rab_items")
+          .select("id, item_code, item_name, unit")
+          .eq("organization_id", user.organizationId)
+          .in("id", rabItemIds),
+      ]);
 
-    if (comps && comps.length > 0) {
-      for (const comp of comps) {
-        if (!componentsByRabItemId[comp.rab_item_id]) {
-          componentsByRabItemId[comp.rab_item_id] = [];
+    if (compsError) {
+      throw new Error(`Gagal memuat komponen material RAB: ${compsError.message}`);
+    }
+    if (rabItemsError) {
+      throw new Error(`Gagal memuat referensi item RAB: ${rabItemsError.message}`);
+    }
+
+    for (const comp of comps || []) {
+      if (!componentsByRabItemId[comp.rab_item_id]) {
+        componentsByRabItemId[comp.rab_item_id] = [];
+      }
+      componentsByRabItemId[comp.rab_item_id].push(comp as RawRabComponentRow);
+    }
+
+    // Fallback ke Master AHSP jika ada item RAB yang komponennya belum tersimpan di rab_item_components
+    const missingRabItems = (rabItemsMeta || []).filter(
+      (ri: any) => !(componentsByRabItemId[ri.id]?.length > 0),
+    );
+    if (missingRabItems.length > 0) {
+      const { data: ahspList, error: ahspError } = await supabase
+        .from("master_ahsp")
+        .select(`
+          id,
+          code,
+          name,
+          unit,
+          components:master_ahsp_components(
+            id,
+            component_type,
+            name,
+            coefficient,
+            unit,
+            unit_price,
+            subtotal
+          )
+        `)
+        .eq("organization_id", user.organizationId);
+
+      if (ahspError) {
+        throw new Error(`Gagal memuat Master AHSP fallback: ${ahspError.message}`);
+      }
+
+      const ahspByCode = new Map<string, any>();
+      const ahspByNameUnit = new Map<string, any>();
+      for (const ahsp of ahspList || []) {
+        if (ahsp.code) {
+          ahspByCode.set(String(ahsp.code).trim().toUpperCase(), ahsp);
         }
-        componentsByRabItemId[comp.rab_item_id].push(comp);
+        const nameUnitKey = `${String(ahsp.name || "").trim().toLowerCase()}__${String(ahsp.unit || "").trim().toLowerCase()}`;
+        ahspByNameUnit.set(nameUnitKey, ahsp);
+      }
+
+      for (const ri of missingRabItems) {
+        const byCode = ri.item_code
+          ? ahspByCode.get(String(ri.item_code).trim().toUpperCase())
+          : undefined;
+        const byNameUnit = ahspByNameUnit.get(
+          `${String(ri.item_name || "").trim().toLowerCase()}__${String(ri.unit || "").trim().toLowerCase()}`,
+        );
+        const matchedAhsp = byCode || byNameUnit;
+        if (matchedAhsp?.components?.length) {
+          componentsByRabItemId[ri.id] = matchedAhsp.components as RawRabComponentRow[];
+        }
       }
     }
   }
 
-  // Material and Labor Takeoff aggregators
-  const materialMap = new Map<string, ProjectMaterialTakeoffItem>();
-  const laborMap = new Map<string, ProjectLaborTakeoffItem>();
-
-  let totalMaterialBudget = 0;
-  let totalLaborBudget = 0;
-
-  const formattedItems: RapWorkItem[] = rawItems
-    .sort((a: any, b: any) => a.sort_order - b.sort_order)
-    .map((item: any) => {
-      const vol = Number(item.volume || 1);
-      const rawComps = componentsByRabItemId[item.rab_item_id] || [];
-
-      const itemComponents: RapItemComponent[] = rawComps.map((c: any) => {
-        const coeff = Number(c.coefficient || 0);
-        const up = Number(c.unit_price || 0);
-        const sub = Number(c.subtotal ?? coeff * up);
-        const baseQty = vol * coeff;
-
-        const isMaterial = c.component_type === "MATERIAL";
-        const wastePct = isMaterial ? 5.0 : 0; // 5% waste tolerance on materials (Dustin requirement)
-        const plannedQty = isMaterial ? baseQty * 1.05 : baseQty;
-        const plannedCost = plannedQty * up;
-
-        if (isMaterial) {
-          totalMaterialBudget += plannedCost;
-          const key = `${c.name.trim().toLowerCase()}__${c.unit.trim().toLowerCase()}`;
-          const existing = materialMap.get(key);
-          if (existing) {
-            existing.total_base_qty += baseQty;
-            existing.total_planned_qty += plannedQty;
-            existing.total_cost += plannedCost;
-            if (!existing.used_in_items.includes(item.item_name)) {
-              existing.used_in_items.push(item.item_name);
-            }
-          } else {
-            materialMap.set(key, {
-              name: c.name.trim(),
-              unit: c.unit.trim(),
-              total_base_qty: baseQty,
-              waste_percent: 5.0,
-              total_planned_qty: plannedQty,
-              unit_price: up,
-              total_cost: plannedCost,
-              used_in_items: [item.item_name],
-            });
-          }
-        } else if (c.component_type === "LABOR") {
-          totalLaborBudget += plannedCost;
-          const key = `${c.name.trim().toLowerCase()}__${c.unit.trim().toLowerCase()}`;
-          const existing = laborMap.get(key);
-          if (existing) {
-            existing.total_volume += plannedQty;
-            existing.total_cost += plannedCost;
-            if (!existing.used_in_items.includes(item.item_name)) {
-              existing.used_in_items.push(item.item_name);
-            }
-          } else {
-            laborMap.set(key, {
-              name: c.name.trim(),
-              unit: c.unit.trim(),
-              total_volume: plannedQty,
-              unit_rate: up,
-              total_cost: plannedCost,
-              used_in_items: [item.item_name],
-            });
-          }
-        }
-
-        return {
-          id: c.id,
-          component_type: c.component_type,
-          name: c.name,
-          coefficient: coeff,
-          unit: c.unit,
-          unit_price: up,
-          subtotal: sub,
-          base_quantity: baseQty,
-          waste_percent: wastePct,
-          planned_quantity: plannedQty,
-          planned_total_cost: plannedCost,
-        };
-      });
-
-      return {
-        ...item,
-        volume: vol,
-        target_material_cost: Number(item.target_material_cost),
-        target_labor_cost: Number(item.target_labor_cost),
-        target_equipment_cost: Number(item.target_equipment_cost),
-        target_unit_price: Number(item.target_unit_price),
-        total_budget: Number(item.total_budget),
-        components: itemComponents,
-      };
-    });
-
-  const materialTakeoff = Array.from(materialMap.values()).sort((a, b) => b.total_cost - a.total_cost);
-  const laborTakeoff = Array.from(laborMap.values()).sort((a, b) => b.total_cost - a.total_cost);
+  const wastePercent = options?.wastePercent !== undefined ? options.wastePercent : 0;
+  const takeoff = buildRapTakeoff({
+    items: rawItems,
+    componentsByRabItemId,
+    wastePercent,
+  });
 
   return {
     ...rap,
     total_planned_budget: Number(rap.total_planned_budget),
     target_savings: Number(rap.target_savings),
-    total_material_budget: totalMaterialBudget > 0 ? totalMaterialBudget : undefined,
-    total_labor_budget: totalLaborBudget > 0 ? totalLaborBudget : undefined,
-    material_takeoff: materialTakeoff,
-    labor_takeoff: laborTakeoff,
-    items: formattedItems,
+    total_material_budget: takeoff.totalMaterialBudget > 0 ? takeoff.totalMaterialBudget : undefined,
+    total_labor_budget: takeoff.totalLaborBudget > 0 ? takeoff.totalLaborBudget : undefined,
+    material_takeoff: takeoff.materialTakeoff,
+    labor_takeoff: takeoff.laborTakeoff,
+    items: takeoff.items,
   };
+}
+
+export async function syncRapMaterialsToProjectPlan(
+  rapId: string,
+  wastePercent: number = 0,
+): Promise<{ syncedCount: number; unmatchedNames: string[] }> {
+  const user = await requireAuthUser();
+  assertRapEditor(user.role);
+  const supabase = await createClient();
+
+  const detail = await getRapProjectDetail(rapId, { wastePercent });
+  const takeoff = detail.material_takeoff || [];
+  if (takeoff.length === 0) {
+    return { syncedCount: 0, unmatchedNames: [] };
+  }
+
+  const { data: masterMaterials, error: matError } = await supabase
+    .from("master_materials")
+    .select("id, name, purchase_unit, usage_unit, conversion_factor, standard_price, waste_tolerance_percent")
+    .eq("organization_id", user.organizationId)
+    .eq("is_active", true);
+
+  if (matError) throw new Error(`Gagal memuat master material: ${matError.message}`);
+
+  const materialByName = new Map<string, any>();
+  for (const mat of masterMaterials || []) {
+    materialByName.set(String(mat.name || "").trim().toLowerCase(), mat);
+  }
+
+  let syncedCount = 0;
+  const unmatchedNames: string[] = [];
+
+  for (const item of takeoff) {
+    const mat = materialByName.get(item.name.trim().toLowerCase());
+    if (!mat) {
+      unmatchedNames.push(item.name);
+      continue;
+    }
+
+    let plannedUsageQty = item.total_planned_qty;
+    let budgetUnitPrice = item.unit_price;
+    const factor = Number(mat.conversion_factor || 1);
+    try {
+      plannedUsageQty = convertMaterialQuantityToUsageUnit(item.total_planned_qty, item.unit, {
+        purchaseUnit: mat.purchase_unit,
+        usageUnit: mat.usage_unit,
+        conversionFactor: factor,
+      });
+      if (
+        item.unit.trim().toLowerCase() === String(mat.purchase_unit || "").trim().toLowerCase() &&
+        item.unit.trim().toLowerCase() !== String(mat.usage_unit || "").trim().toLowerCase() &&
+        factor > 0
+      ) {
+        budgetUnitPrice = item.unit_price / factor;
+      }
+    } catch {
+      unmatchedNames.push(`${item.name} (satuan ${item.unit} tidak cocok dengan ${mat.purchase_unit}/${mat.usage_unit})`);
+      continue;
+    }
+
+    const totalBudget = Math.round(plannedUsageQty * budgetUnitPrice * 100) / 100;
+    const { error: upsertErr } = await supabase
+      .from("project_materials")
+      .upsert(
+        {
+          organization_id: user.organizationId,
+          project_id: detail.project_id,
+          material_id: mat.id,
+          planned_quantity: plannedUsageQty,
+          unit: mat.usage_unit,
+          budget_unit_price: budgetUnitPrice,
+          total_budget: totalBudget,
+          waste_tolerance_percent: wastePercent,
+          notes: `Ditarik dari ${detail.rap_number}`,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "project_id, material_id" },
+      );
+
+    if (upsertErr) {
+      throw new Error(`Gagal menyinkronkan material '${item.name}': ${upsertErr.message}`);
+    }
+    syncedCount += 1;
+  }
+
+  revalidatePath("/cost-control/material-recap");
+  revalidatePath(`/cost-control/rap/${rapId}`);
+  return { syncedCount, unmatchedNames };
 }
 
 export async function createRapFromRab(rabId: string, options?: { targetSavingsPercent?: number }) {

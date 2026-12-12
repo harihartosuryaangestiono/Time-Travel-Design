@@ -739,6 +739,95 @@ export async function createProjectLaborItem(input: {
   return data;
 }
 
+export async function deleteProjectLaborItem(id: string) {
+  const user = await requireAuthUser();
+  assertLaborEditor(user.role);
+  const supabase = await createClient();
+
+  const { data: paidClaims, error: claimCheckErr } = await supabase
+    .from("labor_claims")
+    .select("id")
+    .eq("organization_id", user.organizationId)
+    .eq("labor_item_id", id)
+    .not("expense_id", "is", null)
+    .limit(1);
+
+  if (claimCheckErr) {
+    throw new Error(`Gagal memeriksa riwayat pembayaran klaim: ${claimCheckErr.message}`);
+  }
+  if (paidClaims && paidClaims.length > 0) {
+    throw new Error("Pekerjaan ini sudah memiliki pembayaran tercatat di Buku Kas Perusahaan dan tidak dapat dihapus.");
+  }
+
+  const { error } = await supabase
+    .from("project_labor_items")
+    .delete()
+    .eq("id", id)
+    .eq("organization_id", user.organizationId);
+
+  if (error) throw new Error(`Gagal menghapus item pekerjaan upah: ${error.message}`);
+
+  await logAudit(user, {
+    action: "DELETE_PROJECT_LABOR_ITEM",
+    entityType: "project_labor_items",
+    entityId: id,
+  });
+
+  revalidatePath("/cost-control/labor-recap");
+  return { success: true };
+}
+
+export async function clearProjectLaborRecap(projectId: string) {
+  const user = await requireAuthUser();
+  assertLaborEditor(user.role);
+  const supabase = await createClient();
+
+  if (!projectId || projectId === "ALL") {
+    throw new Error("Pilih proyek tertentu untuk mengosongkan data rekapitulasi upah.");
+  }
+
+  const { data: linkedClaims, error: claimCheckErr } = await supabase
+    .from("labor_claims")
+    .select("id")
+    .eq("organization_id", user.organizationId)
+    .eq("project_id", projectId)
+    .not("expense_id", "is", null)
+    .limit(1);
+
+  if (claimCheckErr) {
+    throw new Error(`Gagal memeriksa riwayat pembayaran upah proyek: ${claimCheckErr.message}`);
+  }
+  if (linkedClaims && linkedClaims.length > 0) {
+    throw new Error("Proyek ini memiliki pembayaran klaim yang sudah tercatat di Buku Kas Perusahaan sehingga tidak dapat dikosongkan sekaligus.");
+  }
+
+  const { error: itemErr } = await supabase
+    .from("project_labor_items")
+    .delete()
+    .eq("organization_id", user.organizationId)
+    .eq("project_id", projectId);
+
+  if (itemErr) throw new Error(`Gagal menghapus item rekapitulasi upah: ${itemErr.message}`);
+
+  const { error: retErr } = await supabase
+    .from("project_labor_retentions")
+    .delete()
+    .eq("organization_id", user.organizationId)
+    .eq("project_id", projectId);
+
+  if (retErr) throw new Error(`Gagal menghapus data retensi proyek: ${retErr.message}`);
+
+  await logAudit(user, {
+    action: "CLEAR_PROJECT_LABOR_RECAP",
+    entityType: "project_labor_items",
+    entityId: projectId,
+    metadata: { project_id: projectId },
+  });
+
+  revalidatePath("/cost-control/labor-recap");
+  return { success: true };
+}
+
 // ----------------------------------------------------
 // 3. PENGAJUAN, VERIFIKASI & APPROVAL KLAIM UPAH
 // ----------------------------------------------------

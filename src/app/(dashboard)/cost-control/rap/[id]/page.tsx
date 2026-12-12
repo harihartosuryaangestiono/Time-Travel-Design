@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { Fragment, useEffect, useState, useCallback, useMemo } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import {
@@ -12,10 +12,8 @@ import {
   AlertTriangle,
   Calendar,
   User,
-  Sliders,
   DollarSign,
   TrendingDown,
-  TrendingUp,
   X,
   Loader2,
   FileSpreadsheet,
@@ -24,16 +22,20 @@ import {
   ChevronDown,
   ChevronRight,
   Layers,
-  Sparkles,
+  Download,
+  Search,
+  Send,
 } from "lucide-react";
 import {
   getRapProjectDetail,
   updateRapItem,
   getBudgetVsActualComparison,
+  syncRapMaterialsToProjectPlan,
   RapProjectItem,
   RapWorkItem,
   BudgetVsActualComparison,
 } from "@/app/actions/cost-control/rapActions";
+import { formatRapQuantity } from "@/lib/cost-control/rapTakeoff";
 import { StatCard } from "@/components/ui/StatCard";
 import { Badge } from "@/components/ui/Badge";
 
@@ -52,7 +54,10 @@ export default function RapDetailWorksheetPage() {
 
   const [rap, setRap] = useState<RapProjectItem | null>(null);
   const [comparison, setComparison] = useState<BudgetVsActualComparison | null>(null);
-  const [activeTab, setActiveTab] = useState<"ITEMS" | "MATERIAL_TAKEOFF" | "LABOR_TAKEOFF" | "COMPARISON">("ITEMS");
+  const [activeTab, setActiveTab] = useState<"ITEMS" | "MATERIAL_TAKEOFF" | "LABOR_TAKEOFF" | "COMPARISON">("MATERIAL_TAKEOFF");
+  const [wastePercent, setWastePercent] = useState<number>(0);
+  const [materialSearch, setMaterialSearch] = useState("");
+  const [isSyncingMaterials, setIsSyncingMaterials] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingItem, setIsSavingItem] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,7 +82,7 @@ export default function RapDetailWorksheetPage() {
     try {
       setIsLoading(true);
       setError(null);
-      const detail = await getRapProjectDetail(rapId);
+      const detail = await getRapProjectDetail(rapId, { wastePercent });
       setRap(detail);
 
       if (detail.project_id) {
@@ -90,7 +95,7 @@ export default function RapDetailWorksheetPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [rapId]);
+  }, [rapId, wastePercent]);
 
   useEffect(() => {
     fetchData();
@@ -141,9 +146,95 @@ export default function RapDetailWorksheetPage() {
     return (rap?.material_takeoff || []).reduce((sum, m) => sum + m.total_cost, 0);
   }, [rap?.material_takeoff]);
 
+  const filteredMaterials = useMemo(() => {
+    const q = materialSearch.trim().toLowerCase();
+    return (rap?.material_takeoff || []).filter((m) =>
+      !q ||
+      m.name.toLowerCase().includes(q) ||
+      m.unit.toLowerCase().includes(q) ||
+      m.used_in_items.some((it) => it.toLowerCase().includes(q)),
+    );
+  }, [rap?.material_takeoff, materialSearch]);
+
   const totalCalculatedLabor = useMemo(() => {
     return (rap?.labor_takeoff || []).reduce((sum, l) => sum + l.total_cost, 0);
   }, [rap?.labor_takeoff]);
+
+  const handleExportMaterialTakeoffCsv = () => {
+    if (!rap?.material_takeoff?.length) return;
+    const headers = [
+      "No",
+      "Nama Material",
+      "Satuan",
+      "Kebutuhan Murni AHSP",
+      `Waste (${wastePercent}%)`,
+      "Total Harus Dibeli",
+      "Harga Satuan",
+      "Total Anggaran",
+      "Rincian Pekerjaan (Vol x Koef)",
+    ];
+    const rows = rap.material_takeoff.map((mat, idx) => {
+      const wasteQty = mat.total_planned_qty - mat.total_base_qty;
+      const formulaText = (mat.breakdowns || [])
+        .map(
+          (b) =>
+            `${b.item_name} (${formatRapQuantity(b.work_volume)} ${b.work_unit} x ${formatRapQuantity(b.coefficient)} = ${formatRapQuantity(b.base_quantity)} ${mat.unit})`,
+        )
+        .join("; ");
+      return [
+        idx + 1,
+        `"${mat.name.replace(/"/g, '""')}"`,
+        `"${mat.unit.replace(/"/g, '""')}"`,
+        mat.total_base_qty,
+        wasteQty,
+        mat.total_planned_qty,
+        mat.unit_price,
+        mat.total_cost,
+        `"${formulaText.replace(/"/g, '""')}"`,
+      ];
+    });
+    const csvContent =
+      "data:text/csv;charset=utf-8,\uFEFF" +
+      [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
+    const link = document.createElement("a");
+    link.setAttribute("href", encodeURI(csvContent));
+    link.setAttribute("download", `Daftar_Belanja_Material_${rap.rap_number}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleSyncMaterialsToProject = async () => {
+    if (isSyncingMaterials) return;
+    try {
+      setIsSyncingMaterials(true);
+      setError(null);
+      const res = await syncRapMaterialsToProjectPlan(rapId, wastePercent);
+      const unmatchedNote =
+        res.unmatchedNames.length > 0
+          ? ` (${res.unmatchedNames.length} material belum terdaftar di Master Material: ${res.unmatchedNames.slice(0, 3).join(", ")}${res.unmatchedNames.length > 3 ? ", ..." : ""})`
+          : "";
+      setSuccessMsg(
+        `${res.syncedCount} material berhasil dikirim ke Rekapitulasi Material Proyek${unmatchedNote}.`,
+      );
+    } catch (err: any) {
+      setError(err?.message || "Gagal menyinkronkan kebutuhan material ke proyek.");
+    } finally {
+      setIsSyncingMaterials(false);
+    }
+  };
+
+  const expandAllItems = () => {
+    const next: Record<string, boolean> = {};
+    (rap?.items || []).forEach((item) => {
+      if ((item.components || []).length > 0) next[item.id] = true;
+    });
+    setExpandedItems(next);
+  };
+
+  const collapseAllItems = () => {
+    setExpandedItems({});
+  };
 
   return (
     <div className="space-y-6 pb-20">
@@ -230,8 +321,8 @@ export default function RapDetailWorksheetPage() {
             <div>
               <span className="font-bold text-zinc-900">RAP Proyek (Rencana Anggaran Pelaksanaan)</span>
               <p className="mt-0.5 text-zinc-600">
-                Modal rincian per proyek dari banyaknya item pekerjaan + <b>Waste Material 5%</b>.
-                Gunakan tab <b>Rekap Kebutuhan Material (MTO)</b> untuk kontrol logistik pengadaan: berapa m³ hebel, berapa sak semen, dan berapa kg paku yang harus dibeli untuk proyek ini.
+                Seluruh material dari komponen <b>AHSP × Volume RAB</b> ditarik otomatis ke tab <b>Kebutuhan Belanja Material</b>.
+                Contoh: 10 m² dinding bata ringan × koefisien 0,1 m³/m² = <b>1 m³ hebel</b> dan 10 × 0,1 sak/m² = <b>1 sak mortar</b> (opsional tambah cadangan waste).
               </p>
             </div>
           </div>
@@ -256,7 +347,7 @@ export default function RapDetailWorksheetPage() {
           icon={DollarSign}
         />
         <StatCard
-          title="Estimasi Belanja Material (+5% Waste)"
+          title={`Estimasi Belanja Material${wastePercent > 0 ? ` (+${wastePercent}% Waste)` : " (Murni AHSP)"}`}
           value={formatCurrency(totalCalculatedMaterials || rap?.total_material_budget || 0)}
           subtitle={`${rap?.material_takeoff?.length || 0} jenis material toko`}
           icon={Boxes}
@@ -278,6 +369,18 @@ export default function RapDetailWorksheetPage() {
       {/* Tabs */}
       <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 pb-3">
         <button
+          onClick={() => setActiveTab("MATERIAL_TAKEOFF")}
+          className={`rounded-xl px-4 py-2 text-xs font-bold transition flex items-center gap-1.5 ${
+            activeTab === "MATERIAL_TAKEOFF"
+              ? "bg-zinc-950 text-white shadow-sm"
+              : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
+          }`}
+        >
+          <Boxes className="h-3.5 w-3.5" />
+          Kebutuhan Belanja Material (AHSP) ({rap?.material_takeoff?.length || 0})
+        </button>
+
+        <button
           onClick={() => setActiveTab("ITEMS")}
           className={`rounded-xl px-4 py-2 text-xs font-bold transition flex items-center gap-1.5 ${
             activeTab === "ITEMS"
@@ -287,18 +390,6 @@ export default function RapDetailWorksheetPage() {
         >
           <ClipboardCheck className="h-3.5 w-3.5" />
           Rincian Pekerjaan & Biaya ({rap?.items?.length || 0})
-        </button>
-
-        <button
-          onClick={() => setActiveTab("MATERIAL_TAKEOFF")}
-          className={`rounded-xl px-4 py-2 text-xs font-bold transition flex items-center gap-1.5 ${
-            activeTab === "MATERIAL_TAKEOFF"
-              ? "bg-zinc-950 text-white shadow-sm"
-              : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
-          }`}
-        >
-          <Boxes className="h-3.5 w-3.5" />
-          Rekap Kebutuhan Material (+5% Waste) ({rap?.material_takeoff?.length || 0})
         </button>
 
         <button
@@ -329,6 +420,28 @@ export default function RapDetailWorksheetPage() {
       {/* TAB 1: RAP WORKSHEET ITEMS TABLE (With expandable components) */}
       {activeTab === "ITEMS" && (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200/80 bg-white px-4 py-3 shadow-sm">
+            <p className="text-xs text-zinc-600">
+              Setiap item pekerjaan menarik rincian komponen material dan upah dari AHSP dikalikan volume RAB.
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={expandAllItems}
+                className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-50"
+              >
+                Buka Semua Rincian AHSP
+              </button>
+              <button
+                type="button"
+                onClick={collapseAllItems}
+                className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-50"
+              >
+                Tutup Semua
+              </button>
+            </div>
+          </div>
+
           <div className="rounded-2xl border border-zinc-200/80 bg-white shadow-sm overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs text-zinc-600">
@@ -356,16 +469,18 @@ export default function RapDetailWorksheetPage() {
                     (rap?.items || []).map((item) => {
                       const isExpanded = !!expandedItems[item.id];
                       const comps = item.components || [];
+                      const materialComps = comps.filter((c) => c.component_type === "MATERIAL");
 
                       return (
-                        <>
-                          <tr key={item.id} className="hover:bg-zinc-50/60 transition">
+                        <Fragment key={item.id}>
+                          <tr className="hover:bg-zinc-50/60 transition">
                             <td className="px-4 py-3 font-semibold text-zinc-950">
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-start gap-2">
                                 {comps.length > 0 && (
                                   <button
                                     onClick={() => toggleExpand(item.id)}
-                                    className="text-zinc-400 hover:text-zinc-700"
+                                    className="mt-0.5 text-zinc-400 hover:text-zinc-700"
+                                    aria-label={`Tampilkan rincian AHSP ${item.item_name}`}
                                   >
                                     {isExpanded ? (
                                       <ChevronDown className="h-3.5 w-3.5" />
@@ -380,11 +495,23 @@ export default function RapDetailWorksheetPage() {
                                     {item.division} {item.sub_division ? `• ${item.sub_division}` : ""}
                                     {comps.length > 0 && ` (${comps.length} komponen)`}
                                   </div>
+                                  {materialComps.length > 0 && (
+                                    <div className="mt-1.5 flex flex-wrap gap-1">
+                                      {materialComps.map((mc) => (
+                                        <span
+                                          key={mc.id}
+                                          className="inline-flex items-center rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800 border border-emerald-200/70"
+                                        >
+                                          {mc.name}: {formatRapQuantity(mc.planned_quantity)} {mc.unit}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                             </td>
                             <td className="px-4 py-3 text-right font-medium text-zinc-900">
-                              {item.volume} {item.unit}
+                              {formatRapQuantity(item.volume)} {item.unit}
                             </td>
                             <td className="px-4 py-3 text-right text-zinc-700">
                               {formatCurrency(item.target_material_cost)}
@@ -427,7 +554,7 @@ export default function RapDetailWorksheetPage() {
                               <td colSpan={9} className="px-8 py-3">
                                 <div className="rounded-xl border border-zinc-200 bg-white p-3 space-y-2">
                                   <div className="text-[11px] font-bold text-zinc-800">
-                                    Rincian Kebutuhan Lapangan untuk {item.volume} {item.unit} {item.item_name}:
+                                    Rincian Kebutuhan Lapangan untuk {formatRapQuantity(item.volume)} {item.unit} {item.item_name}:
                                   </div>
                                   <table className="w-full text-left text-xs">
                                     <thead className="bg-zinc-50 text-[10px] font-semibold text-zinc-500 uppercase border-b border-zinc-100">
@@ -435,53 +562,56 @@ export default function RapDetailWorksheetPage() {
                                         <th className="py-1.5 px-2">Kebutuhan Bahan / Upah</th>
                                         <th className="py-1.5 px-2">Tipe</th>
                                         <th className="py-1.5 px-2 text-right">Koefisien AHSP</th>
-                                        <th className="py-1.5 px-2 text-right">Kebutuhan Dasar</th>
-                                        <th className="py-1.5 px-2 text-right">Waste (5%)</th>
-                                        <th className="py-1.5 px-2 text-right font-bold text-zinc-900">Total Kebutuhan Proyek</th>
+                                        <th className="py-1.5 px-2 text-right">Kebutuhan AHSP (Vol × Koef)</th>
+                                        <th className="py-1.5 px-2 text-right">Waste ({wastePercent}%)</th>
+                                        <th className="py-1.5 px-2 text-right font-bold text-zinc-900">Total Kebutuhan</th>
                                         <th className="py-1.5 px-2 text-right">Harga Toko / Satuan</th>
                                         <th className="py-1.5 px-2 text-right font-bold">Total Biaya</th>
                                       </tr>
                                     </thead>
                                     <tbody className="divide-y divide-zinc-100">
-                                      {comps.map((c, ci) => (
-                                        <tr key={ci} className="hover:bg-zinc-50">
-                                          <td className="py-1.5 px-2 font-medium text-zinc-900">{c.name}</td>
-                                          <td className="py-1.5 px-2">
-                                            <span
-                                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                                c.component_type === "MATERIAL"
-                                                  ? "bg-blue-50 text-blue-800"
-                                                  : "bg-amber-50 text-amber-800"
-                                              }`}
-                                            >
-                                              {c.component_type}
-                                            </span>
-                                          </td>
-                                          <td className="py-1.5 px-2 text-right font-mono">{c.coefficient}</td>
-                                          <td className="py-1.5 px-2 text-right">
-                                            {c.base_quantity.toFixed(2)} {c.unit}
-                                          </td>
-                                          <td className="py-1.5 px-2 text-right text-amber-700">
-                                            {c.waste_percent > 0 ? `+${(c.base_quantity * 0.05).toFixed(2)} ${c.unit}` : "-"}
-                                          </td>
-                                          <td className="py-1.5 px-2 text-right font-bold text-zinc-950">
-                                            {c.planned_quantity.toFixed(2)} {c.unit}
-                                          </td>
-                                          <td className="py-1.5 px-2 text-right text-zinc-600">
-                                            {formatCurrency(c.unit_price)}
-                                          </td>
-                                          <td className="py-1.5 px-2 text-right font-bold text-emerald-800">
-                                            {formatCurrency(c.planned_total_cost)}
-                                          </td>
-                                        </tr>
-                                      ))}
+                                      {comps.map((c, ci) => {
+                                        const wasteQty = c.planned_quantity - c.base_quantity;
+                                        return (
+                                          <tr key={ci} className="hover:bg-zinc-50">
+                                            <td className="py-1.5 px-2 font-medium text-zinc-900">{c.name}</td>
+                                            <td className="py-1.5 px-2">
+                                              <span
+                                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                                  c.component_type === "MATERIAL"
+                                                    ? "bg-blue-50 text-blue-800"
+                                                    : "bg-amber-50 text-amber-800"
+                                                }`}
+                                              >
+                                                {c.component_type}
+                                              </span>
+                                            </td>
+                                            <td className="py-1.5 px-2 text-right font-mono">{formatRapQuantity(c.coefficient)}</td>
+                                            <td className="py-1.5 px-2 text-right font-mono">
+                                              {formatRapQuantity(c.base_quantity)} {c.unit}
+                                            </td>
+                                            <td className="py-1.5 px-2 text-right text-amber-700 font-mono">
+                                              {c.waste_percent > 0 ? `+${formatRapQuantity(wasteQty)} ${c.unit}` : "-"}
+                                            </td>
+                                            <td className="py-1.5 px-2 text-right font-bold text-zinc-950 font-mono">
+                                              {formatRapQuantity(c.planned_quantity)} {c.unit}
+                                            </td>
+                                            <td className="py-1.5 px-2 text-right text-zinc-600">
+                                              {formatCurrency(c.unit_price)}
+                                            </td>
+                                            <td className="py-1.5 px-2 text-right font-bold text-emerald-800">
+                                              {formatCurrency(c.planned_total_cost)}
+                                            </td>
+                                          </tr>
+                                        );
+                                      })}
                                     </tbody>
                                   </table>
                                 </div>
                               </td>
                             </tr>
                           )}
-                        </>
+                        </Fragment>
                       );
                     })
                   )}
@@ -492,24 +622,86 @@ export default function RapDetailWorksheetPage() {
         </div>
       )}
 
-      {/* TAB 2: REKAP KEBUTUHAN MATERIAL PROYEK (+5% WASTE) — DUSTIN / PDF 1 */}
+      {/* TAB 2: REKAP KEBUTUHAN MATERIAL PROYEK (DARI AHSP x VOLUME RAB) */}
       {activeTab === "MATERIAL_TAKEOFF" && (
         <div className="space-y-4">
-          <div className="rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-sm space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-sm space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-zinc-950">
-                  Rekapitulasi Kebutuhan Belanja Material Proyek (Material Take-Off)
+                  Daftar Kebutuhan Belanja Material Proyek (Ditarik dari AHSP × Volume RAB)
                 </h3>
                 <p className="text-xs text-zinc-500">
-                  Agregasi kebutuhan belanja seluruh material di proyek ini, dihitung dari volume pekerjaan x koefisien AHSP + toleransi waste 5%.
+                  Agregasi seluruh material toko dari semua item pekerjaan pada RAP ini. Setiap item dihitung langsung dari Volume RAB × Koefisien AHSP.
                 </p>
               </div>
 
-              <div className="text-right">
-                <span className="text-[11px] text-zinc-400">Total Anggaran Belanja Bahan:</span>
-                <div className="text-base font-bold text-emerald-700">
-                  {formatCurrency(totalCalculatedMaterials)}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportMaterialTakeoffCsv}
+                  disabled={!rap?.material_takeoff?.length}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export Daftar Belanja (CSV)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSyncMaterialsToProject}
+                  disabled={!rap?.material_takeoff?.length || isSyncingMaterials}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-950 px-3.5 py-2 text-xs font-semibold text-white hover:bg-black disabled:opacity-50"
+                >
+                  {isSyncingMaterials ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Send className="h-3.5 w-3.5" />
+                  )}
+                  Kirim ke Rekap Material Proyek
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                <input
+                  type="text"
+                  value={materialSearch}
+                  onChange={(e) => setMaterialSearch(e.target.value)}
+                  placeholder="Cari material (misal: bata ringan, mortar, gypsum)..."
+                  className="h-9 w-full rounded-lg border border-zinc-200 bg-white pl-8 pr-3 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-semibold text-zinc-700">Cadangan Waste:</span>
+                {[0, 5, 10].map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => setWastePercent(pct)}
+                    className={`rounded-lg px-2.5 py-1.5 font-semibold transition ${
+                      wastePercent === pct
+                        ? "bg-zinc-950 text-white"
+                        : "border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100"
+                    }`}
+                  >
+                    {pct === 0 ? "0% (Murni AHSP)" : `+${pct}%`}
+                  </button>
+                ))}
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    step={0.5}
+                    aria-label="Persentase cadangan waste"
+                    value={wastePercent}
+                    onChange={(e) => setWastePercent(Math.max(0, Number(e.target.value) || 0))}
+                    className="h-8 w-16 rounded-lg border border-zinc-200 bg-white px-2 text-right font-mono text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                  />
+                  <span className="text-zinc-500">%</span>
                 </div>
               </div>
             </div>
@@ -521,57 +713,81 @@ export default function RapDetailWorksheetPage() {
                     <th className="py-3 px-3">No</th>
                     <th className="py-3 px-3">Nama Material Bangunan</th>
                     <th className="py-3 px-3">Satuan Beli</th>
-                    <th className="py-3 px-3 text-right">Kebutuhan Dasar</th>
-                    <th className="py-3 px-3 text-right text-amber-700">Waste (5%)</th>
+                    <th className="py-3 px-3 text-right">Kebutuhan Murni AHSP</th>
+                    {wastePercent > 0 && (
+                      <th className="py-3 px-3 text-right text-amber-700">Waste (+{wastePercent}%)</th>
+                    )}
                     <th className="py-3 px-3 text-right font-bold text-zinc-950 bg-emerald-50/50">
-                      Total Belanja Lapangan
+                      Total Harus Dibeli
                     </th>
                     <th className="py-3 px-3 text-right">Harga Toko / Satuan</th>
                     <th className="py-3 px-3 text-right font-bold text-zinc-900">Total Anggaran</th>
-                    <th className="py-3 px-3">Digunakan Pada Pekerjaan</th>
+                    <th className="py-3 px-3">Rincian Perhitungan (Vol RAB × Koef AHSP)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
-                  {(rap?.material_takeoff || []).length === 0 ? (
+                  {filteredMaterials.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="py-10 text-center text-zinc-400">
-                        Belum ada rincian material terhubung. Pastikan item pekerjaan dimasukkan dari Master AHSP.
+                      <td colSpan={wastePercent > 0 ? 9 : 8} className="py-10 text-center text-zinc-400">
+                        {(rap?.material_takeoff || []).length === 0
+                          ? "Belum ada rincian material terhubung. Pastikan item pekerjaan di RAB diambil dari Master AHSP."
+                          : "Tidak ada material yang cocok dengan kata kunci pencarian."}
                       </td>
                     </tr>
                   ) : (
-                    rap!.material_takeoff!.map((mat, idx) => (
-                      <tr key={idx} className="hover:bg-zinc-50/60">
-                        <td className="py-2.5 px-3 text-zinc-400 font-mono">{idx + 1}</td>
-                        <td className="py-2.5 px-3 font-semibold text-zinc-950">{mat.name}</td>
-                        <td className="py-2.5 px-3 text-zinc-600">{mat.unit}</td>
-                        <td className="py-2.5 px-3 text-right font-mono text-zinc-700">
-                          {mat.total_base_qty.toFixed(2)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono text-amber-700">
-                          +{(mat.total_base_qty * 0.05).toFixed(2)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-bold text-emerald-900 bg-emerald-50/50 font-mono">
-                          {Math.ceil(mat.total_planned_qty)} {mat.unit}
-                          <span className="text-[10px] text-zinc-400 font-normal block">
-                            (persis: {mat.total_planned_qty.toFixed(2)})
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-right text-zinc-600 font-mono">
-                          {formatCurrency(mat.unit_price)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-bold text-zinc-950 font-mono">
-                          {formatCurrency(mat.total_cost)}
-                        </td>
-                        <td className="py-2.5 px-3 text-[11px] text-zinc-500 max-w-xs truncate" title={mat.used_in_items.join(", ")}>
-                          {mat.used_in_items.join(", ")}
-                        </td>
-                      </tr>
-                    ))
+                    filteredMaterials.map((mat, idx) => {
+                      const wasteQty = mat.total_planned_qty - mat.total_base_qty;
+                      const isFractional = Math.abs(mat.total_planned_qty - Math.round(mat.total_planned_qty)) > 0.0001;
+                      return (
+                        <tr key={`${mat.name}-${mat.unit}`} className="hover:bg-zinc-50/60 align-top">
+                          <td className="py-2.5 px-3 text-zinc-400 font-mono">{idx + 1}</td>
+                          <td className="py-2.5 px-3 font-semibold text-zinc-950">{mat.name}</td>
+                          <td className="py-2.5 px-3 text-zinc-600">{mat.unit}</td>
+                          <td className="py-2.5 px-3 text-right font-mono text-zinc-700">
+                            {formatRapQuantity(mat.total_base_qty)} {mat.unit}
+                          </td>
+                          {wastePercent > 0 && (
+                            <td className="py-2.5 px-3 text-right font-mono text-amber-700">
+                              +{formatRapQuantity(wasteQty)} {mat.unit}
+                            </td>
+                          )}
+                          <td className="py-2.5 px-3 text-right font-bold text-emerald-900 bg-emerald-50/50 font-mono">
+                            <span>{formatRapQuantity(mat.total_planned_qty)} {mat.unit}</span>
+                            {isFractional && (
+                              <span className="text-[10px] text-zinc-500 font-normal block">
+                                (bulat atas: {Math.ceil(mat.total_planned_qty)} {mat.unit})
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right text-zinc-600 font-mono">
+                            {formatCurrency(mat.unit_price)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-bold text-zinc-950 font-mono">
+                            {formatCurrency(mat.total_cost)}
+                          </td>
+                          <td className="py-2.5 px-3 text-[11px] text-zinc-600 space-y-1">
+                            {(mat.breakdowns || []).length > 0 ? (
+                              mat.breakdowns.map((b, bIdx) => (
+                                <div key={bIdx} className="leading-snug">
+                                  <span className="font-medium text-zinc-800">{b.item_name}</span>:{" "}
+                                  <span className="font-mono text-zinc-600">
+                                    {formatRapQuantity(b.work_volume)} {b.work_unit} × {formatRapQuantity(b.coefficient)} ={" "}
+                                    <strong>{formatRapQuantity(b.base_quantity)} {mat.unit}</strong>
+                                  </span>
+                                </div>
+                              ))
+                            ) : (
+                              <span>{mat.used_in_items.join(", ")}</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
                 <tfoot className="bg-zinc-50 border-t border-zinc-200 font-bold text-zinc-900">
                   <tr>
-                    <td colSpan={7} className="py-3 px-3 text-right">
+                    <td colSpan={wastePercent > 0 ? 7 : 6} className="py-3 px-3 text-right">
                       TOTAL ANGGARAN BELANJA MATERIAL PROYEK
                     </td>
                     <td className="py-3 px-3 text-right text-emerald-800">

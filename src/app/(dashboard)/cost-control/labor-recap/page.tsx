@@ -25,6 +25,7 @@ import {
   Layers,
   ChevronDown,
   Loader2,
+  Trash2,
 } from "lucide-react";
 import * as XLSX from "xlsx";
 import {
@@ -36,6 +37,8 @@ import {
   rejectLaborClaim,
   payLaborClaim,
   createProjectLaborItem,
+  deleteProjectLaborItem,
+  clearProjectLaborRecap,
   getProjectLaborRetentions,
   createProjectLaborRetention,
   updateProjectLaborRetention,
@@ -52,7 +55,6 @@ import { getProjects } from "@/app/actions/projectActions";
 import { getCashAccountsWithBalances } from "@/app/actions/cashAccountActions";
 import { StatCard } from "@/components/ui/StatCard";
 import { Badge } from "@/components/ui/Badge";
-import sampleProjectsData from "@/lib/data/rekapitulasi_upah_sample.json";
 
 function formatCurrency(amount: number) {
   return new Intl.NumberFormat("id-ID", {
@@ -63,6 +65,11 @@ function formatCurrency(amount: number) {
   }).format(amount || 0);
 }
 
+function formatVolume(value: number) {
+  const rounded = Math.round((Number(value || 0) + Number.EPSILON) * 10000) / 10000;
+  return Number.isFinite(rounded) ? String(rounded) : "0";
+}
+
 export default function LaborRecapPage() {
   const [contracts, setContracts] = useState<ProjectLaborContractItem[]>([]);
   const [claims, setClaims] = useState<LaborClaimItem[]>([]);
@@ -71,8 +78,8 @@ export default function LaborRecapPage() {
   const [projects, setProjects] = useState<Array<{ id: string; name: string; code: string }>>([]);
   const [cashAccounts, setCashAccounts] = useState<Array<{ id: string; name: string }>>([]);
   
-  // Project selection: default to first sample project if available
-  const [selectedProjectId, setSelectedProjectId] = useState<string>("sample-0");
+  // Project selection: uses real projects from database
+  const [selectedProjectId, setSelectedProjectId] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTab, setActiveTab] = useState<"BORONGAN" | "RETENSI" | "CONTRACTS" | "CLAIMS">("BORONGAN");
 
@@ -132,57 +139,42 @@ export default function LaborRecapPage() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Combined projects list (Database projects + Sample projects from Dustin's Excel)
-  const allProjects = useMemo(() => {
-    const list = [...projects];
-    // Append sample projects if not already matching by name
-    sampleProjectsData.forEach((s, idx) => {
-      const exists = list.some((p) => p.name.toLowerCase() === s.name.toLowerCase());
-      if (!exists) {
-        list.push({
-          id: `sample-${idx}`,
-          name: s.name,
-          code: s.code,
-        });
-      }
-    });
-    return list;
-  }, [projects]);
+  // Real database projects only (no hardcoded sample data)
+  const allProjects = projects;
 
   // Active project metadata
   const currentProject = useMemo(() => {
     return allProjects.find((p) => p.id === selectedProjectId) || allProjects[0] || null;
   }, [allProjects, selectedProjectId]);
 
-  // Is sample project
-  const isSampleProject = useMemo(() => {
-    return selectedProjectId.startsWith("sample-");
-  }, [selectedProjectId]);
-
-  const currentSampleData = useMemo(() => {
-    if (!isSampleProject) return null;
-    const idx = parseInt(selectedProjectId.replace("sample-", ""), 10);
-    return sampleProjectsData[idx] || sampleProjectsData[0];
-  }, [isSampleProject, selectedProjectId]);
-
   const primaryMandor = useMemo(() => {
-    if (currentSampleData) return currentSampleData.mandor_name;
     if (contracts.length > 0) return contracts[0].mandor_name;
-    return "Rian Purnama";
-  }, [currentSampleData, contracts]);
+    return "-";
+  }, [contracts]);
 
   const fetchData = useCallback(async () => {
     try {
       setIsLoading(true);
       setError(null);
-      const isRealProject = selectedProjectId && !selectedProjectId.startsWith("sample-");
-      
-      const [recapData, claimsData, projList, accounts, retentionsData, laborRateList] = await Promise.all([
-        getProjectLaborRecap(isRealProject ? selectedProjectId : undefined),
-        getLaborClaims(isRealProject ? { projectId: selectedProjectId } : undefined),
-        getProjects(),
+      const projList = await getProjects();
+      const mappedProjects = (projList || []).map((p: any) => ({
+        id: p.id,
+        name: p.name,
+        code: p.code,
+      }));
+      setProjects(mappedProjects);
+
+      const hasSelected = selectedProjectId && mappedProjects.some((p: { id: string }) => p.id === selectedProjectId);
+      const activeProjectId = hasSelected ? selectedProjectId : mappedProjects[0]?.id || "";
+      if (activeProjectId !== selectedProjectId) {
+        setSelectedProjectId(activeProjectId);
+      }
+
+      const [recapData, claimsData, accounts, retentionsData, laborRateList] = await Promise.all([
+        activeProjectId ? getProjectLaborRecap(activeProjectId) : Promise.resolve([]),
+        activeProjectId ? getLaborClaims({ projectId: activeProjectId }) : Promise.resolve([]),
         getCashAccountsWithBalances(),
-        isRealProject ? getProjectLaborRetentions(selectedProjectId) : Promise.resolve([]),
+        activeProjectId ? getProjectLaborRetentions(activeProjectId) : Promise.resolve([]),
         getLaborRates(),
       ]);
 
@@ -190,10 +182,9 @@ export default function LaborRecapPage() {
       setClaims(claimsData);
       setRetentions(retentionsData);
       setLaborRates(laborRateList);
-      setProjects((projList || []).map((p: any) => ({ id: p.id, name: p.name, code: p.code })));
       setCashAccounts((accounts || []).map((a: any) => ({ id: a.id, name: a.name })));
       if (accounts && accounts.length > 0) {
-        setPayForm((prev) => ({ ...prev, cash_account_id: accounts[0].id }));
+        setPayForm((prev) => ({ ...prev, cash_account_id: prev.cash_account_id || accounts[0].id }));
       }
     } catch (err: any) {
       console.error("Gagal memuat data upah:", err);
@@ -224,19 +215,6 @@ export default function LaborRecapPage() {
 
   // Display items for Borongan table (Sheet Upah)
   const displayItems = useMemo(() => {
-    if (currentSampleData) {
-      return currentSampleData.items.map((it: any, idx: number) => ({
-        id: `sample-item-${idx}`,
-        item_number: it.item_number || `${idx + 1}`,
-        job_name: it.job_name,
-        unit: it.unit,
-        unit_rate: it.unit_rate,
-        total_volume: it.total_volume,
-        total_amount: it.total_amount,
-        progress_records: it.progress_records || [],
-      }));
-    }
-
     return contracts.map((c, idx) => ({
       id: c.id,
       item_number: `${idx + 1}`,
@@ -247,7 +225,7 @@ export default function LaborRecapPage() {
       total_amount: c.total_amount,
       progress_records: c.progress_records || [],
     }));
-  }, [currentSampleData, contracts]);
+  }, [contracts]);
 
   const filteredDisplayItems = useMemo(() => {
     if (!searchQuery.trim()) return displayItems;
@@ -261,18 +239,6 @@ export default function LaborRecapPage() {
 
   // Display retentions for Retensi table (Sheet Retensi)
   const displayRetentions = useMemo(() => {
-    if (currentSampleData) {
-      return currentSampleData.retentions.map((r: any) => ({
-        id: `sample-ret-${r.termin_number}`,
-        termin_number: r.termin_number,
-        claim_date: r.date,
-        total_claim: r.total_claim,
-        paid_amount: r.paid_amount,
-        retention_amount: r.retention_amount,
-        status: r.status,
-      }));
-    }
-
     return retentions.map((r) => ({
       id: r.id,
       termin_number: r.termin_number,
@@ -282,7 +248,7 @@ export default function LaborRecapPage() {
       retention_amount: r.retention_amount,
       status: r.status,
     }));
-  }, [currentSampleData, retentions]);
+  }, [retentions]);
 
   // KPI Calculations
   const totalBoronganAmount = useMemo(() => {
@@ -310,16 +276,15 @@ export default function LaborRecapPage() {
     if (pendingAction) return;
     try {
       setPendingAction("create-contract");
-      let projId = newContractForm.project_id || currentProject?.id || "";
-      if (projId.startsWith("sample-")) {
-        alert("Pilih proyek aktif perusahaan (bukan template sampel) untuk menyimpan kontrak ke database.");
-        return;
+      const projId = newContractForm.project_id || currentProject?.id || "";
+      if (!projId) {
+        throw new Error("Pilih proyek aktif terlebih dahulu sebelum menambah pekerjaan borongan.");
       }
       if (!newContractForm.labor_rate_id) throw new Error("Pilih item dari Database Harga Upah.");
 
       await createProjectLaborItem({
         project_id: projId,
-        mandor_name: newContractForm.mandor_name || primaryMandor,
+        mandor_name: newContractForm.mandor_name.trim(),
         labor_rate_id: newContractForm.labor_rate_id,
         contract_volume: Number(newContractForm.contract_volume),
         notes: newContractForm.notes,
@@ -330,6 +295,60 @@ export default function LaborRecapPage() {
       fetchData();
     } catch (err: any) {
       setError(err?.message || "Gagal membuat pekerjaan borongan.");
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const handleDeleteLaborItem = async (itemId: string, jobName: string) => {
+    if (pendingAction) return;
+    if (!window.confirm(`Hapus pekerjaan "${jobName}" dari rekapitulasi upah proyek ini?`)) return;
+    try {
+      setPendingAction(`delete-item-${itemId}`);
+      setError(null);
+      await deleteProjectLaborItem(itemId);
+      setSuccessMsg(`Pekerjaan "${jobName}" berhasil dihapus.`);
+      await fetchData();
+    } catch (err: any) {
+      setError(err?.message || "Gagal menghapus pekerjaan borongan.");
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const handleDeleteRetention = async (retId: string, terminNumber: number) => {
+    if (pendingAction) return;
+    if (!window.confirm(`Hapus data retensi Termin #${terminNumber}?`)) return;
+    try {
+      setPendingAction(`delete-ret-${retId}`);
+      setError(null);
+      await deleteProjectLaborRetention(retId);
+      setSuccessMsg(`Retensi Termin #${terminNumber} berhasil dihapus.`);
+      await fetchData();
+    } catch (err: any) {
+      setError(err?.message || "Gagal menghapus data retensi.");
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const handleClearProjectRecap = async () => {
+    if (!currentProject || pendingAction) return;
+    if (
+      !window.confirm(
+        `Kosongkan seluruh data upah borongan & retensi untuk proyek "${currentProject.name}"? Tindakan ini tidak dapat dibatalkan.`
+      )
+    ) {
+      return;
+    }
+    try {
+      setPendingAction("clear-project-recap");
+      setError(null);
+      await clearProjectLaborRecap(currentProject.id);
+      setSuccessMsg(`Seluruh data upah pada proyek "${currentProject.name}" berhasil dikosongkan.`);
+      await fetchData();
+    } catch (err: any) {
+      setError(err?.message || "Gagal mengosongkan data rekapitulasi upah proyek.");
     } finally {
       setPendingAction(null);
     }
@@ -680,13 +699,29 @@ export default function LaborRecapPage() {
               onChange={(e) => setSelectedProjectId(e.target.value)}
               className="rounded-xl border border-zinc-200 bg-white pl-3 pr-8 py-2 text-xs font-semibold text-zinc-800 outline-none cursor-pointer shadow-xs focus:border-zinc-400"
             >
-              {allProjects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
+              {allProjects.length === 0 ? (
+                <option value="">Belum ada proyek</option>
+              ) : (
+                allProjects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.code ? `${p.code} — ${p.name}` : p.name}
+                  </option>
+                ))
+              )}
             </select>
           </div>
+
+          {currentProject && (contracts.length > 0 || retentions.length > 0) && (
+            <button
+              onClick={handleClearProjectRecap}
+              disabled={pendingAction !== null}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 transition shadow-xs disabled:opacity-50"
+              title="Kosongkan semua item upah & retensi pada proyek ini"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Kosongkan Data
+            </button>
+          )}
 
           <button
             onClick={handleExportExcel}
@@ -710,7 +745,7 @@ export default function LaborRecapPage() {
               const laborRate =
                 boronganLaborRates.find((rate) => rate.id === newContractForm.labor_rate_id) ||
                 boronganLaborRates[0];
-              const mandorName = primaryMandor;
+              const mandorName = contracts[0]?.mandor_name || "";
               setNewContractForm({
                 ...newContractForm,
                 project_id: currentProject?.id || "",
@@ -871,13 +906,16 @@ export default function LaborRecapPage() {
                   <th className="px-3 py-3 text-center">Satuan</th>
                   <th className="px-4 py-3 text-right">Harga Satuan (Rp.)</th>
                   <th className="px-4 py-3 text-right font-bold text-zinc-950">Jumlah Harga (Rp.)</th>
+                  <th className="px-3 py-3 text-center w-14">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100">
                 {filteredDisplayItems.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-12 text-center text-zinc-400">
-                      Tidak ada data pekerjaan borongan yang sesuai.
+                    <td colSpan={8} className="py-12 text-center text-zinc-400">
+                      Belum ada data pekerjaan borongan untuk proyek ini. Klik{" "}
+                      <span className="font-semibold text-zinc-700">Tambah Pekerjaan</span> atau{" "}
+                      <span className="font-semibold text-zinc-700">Import Excel</span> untuk mulai mengisi.
                     </td>
                   </tr>
                 ) : (
@@ -903,7 +941,7 @@ export default function LaborRecapPage() {
                                 >
                                   <Calendar className="h-2.5 w-2.5 text-zinc-500" />
                                   <span className="font-semibold text-zinc-900">{prog.date}</span>:{" "}
-                                  <span className="font-bold text-blue-700">{prog.volume}</span>
+                                  <span className="font-bold text-blue-700">{formatVolume(prog.volume)}</span>
                                 </span>
                               ))}
                             </div>
@@ -913,7 +951,7 @@ export default function LaborRecapPage() {
                         </td>
 
                         <td className="px-3 py-3 text-right font-bold text-zinc-900 font-mono">
-                          {item.total_volume}
+                          {formatVolume(item.total_volume)}
                         </td>
                         <td className="px-3 py-3 text-center">
                           <span className="font-medium text-zinc-700 bg-zinc-100 px-2 py-0.5 rounded text-[11px]">
@@ -925,6 +963,16 @@ export default function LaborRecapPage() {
                         </td>
                         <td className="px-4 py-3 text-right font-bold text-zinc-950">
                           {formatCurrency(item.total_amount)}
+                        </td>
+                        <td className="px-3 py-3 text-center">
+                          <button
+                            onClick={() => handleDeleteLaborItem(item.id, item.job_name)}
+                            disabled={pendingAction !== null}
+                            className="inline-flex items-center justify-center rounded-lg p-1.5 text-zinc-400 hover:bg-red-50 hover:text-red-600 transition disabled:opacity-40"
+                            title="Hapus pekerjaan ini"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </td>
                       </tr>
                     );
@@ -939,6 +987,7 @@ export default function LaborRecapPage() {
                   <td className="px-4 py-3.5 text-right text-sm font-bold text-emerald-900">
                     {formatCurrency(totalBoronganAmount)}
                   </td>
+                  <td></td>
                 </tr>
               </tfoot>
             </table>
@@ -979,12 +1028,13 @@ export default function LaborRecapPage() {
                     RETENSI <span className="text-[10px] text-emerald-600 font-normal">(10%)</span>
                   </th>
                   <th className="px-4 py-3.5 text-center">Status</th>
+                  <th className="px-3 py-3.5 text-center w-14">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100">
                 {displayRetentions.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-12 text-center text-zinc-400">
+                    <td colSpan={7} className="py-12 text-center text-zinc-400">
                       Belum ada catatan termin retensi pada proyek ini.
                     </td>
                   </tr>
@@ -1025,6 +1075,16 @@ export default function LaborRecapPage() {
                             {isLunas ? "Lunas" : "Tertahan"}
                           </Badge>
                         </td>
+                        <td className="px-3 py-3 text-center">
+                          <button
+                            onClick={() => handleDeleteRetention(ret.id, ret.termin_number)}
+                            disabled={pendingAction !== null}
+                            className="inline-flex items-center justify-center rounded-lg p-1.5 text-zinc-400 hover:bg-red-50 hover:text-red-600 transition disabled:opacity-40"
+                            title="Hapus data retensi ini"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
                       </tr>
                     );
                   })
@@ -1044,6 +1104,7 @@ export default function LaborRecapPage() {
                   <td className="px-4 py-3.5 text-right text-sm font-bold text-emerald-900">
                     {formatCurrency(totalRetensiTertahan)}
                   </td>
+                  <td></td>
                   <td></td>
                 </tr>
               </tfoot>
@@ -1114,12 +1175,22 @@ export default function LaborRecapPage() {
                         {formatCurrency(item.remaining_amount || 0)}
                       </td>
                       <td className="px-4 py-3 text-center">
-                        <button
-                          onClick={() => handleOpenClaimModal(item)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-zinc-950 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-black transition shadow-xs"
-                        >
-                          <Plus className="h-3 w-3" /> Ajukan Klaim
-                        </button>
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            onClick={() => handleOpenClaimModal(item)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-zinc-950 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-black transition shadow-xs"
+                          >
+                            <Plus className="h-3 w-3" /> Ajukan Klaim
+                          </button>
+                          <button
+                            onClick={() => handleDeleteLaborItem(item.id, item.job_name)}
+                            disabled={pendingAction !== null}
+                            className="inline-flex items-center justify-center rounded-lg p-1.5 text-zinc-400 hover:bg-red-50 hover:text-red-600 transition disabled:opacity-40"
+                            title="Hapus pekerjaan kontrak"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -1333,11 +1404,15 @@ export default function LaborRecapPage() {
                   className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
                   required
                 >
-                  {allProjects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
+                  {allProjects.length === 0 ? (
+                    <option value="">Belum ada proyek aktif</option>
+                  ) : (
+                    allProjects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.code ? `${p.code} — ${p.name}` : p.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
 

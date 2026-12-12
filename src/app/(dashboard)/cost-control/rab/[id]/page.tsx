@@ -40,6 +40,7 @@ import {
   MasterAhspItem,
   RabOrganizationProfile,
 } from "@/app/actions/cost-control/rabActions";
+import { createRapFromRab } from "@/app/actions/cost-control/rapActions";
 import { StatCard } from "@/components/ui/StatCard";
 import { Badge } from "@/components/ui/Badge";
 import { normalizeAhspCategory } from "@/lib/cost-control/ahspCategories";
@@ -99,7 +100,7 @@ export default function RabDetailWorksheetPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [isExportingExcel, setIsExportingExcel] = useState(false);
   const [pendingAction, setPendingAction] = useState<
-    "add-ahsp" | "add-custom" | "delete-item" | "save-margin" | "approve" | "revision" | null
+    "add-ahsp" | "add-custom" | "delete-item" | "save-margin" | "approve" | "revision" | "derive-rap" | null
   >(null);
   const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -357,6 +358,22 @@ export default function RabDetailWorksheetPage() {
       router.push(`/cost-control/rab/${newVer.id}`);
     } catch (err: any) {
       setError(err?.message || "Gagal membuat revisi.");
+      setPendingAction(null);
+    }
+  };
+
+  const handleDeriveToRap = async () => {
+    const confirmMsg = rab?.is_locked
+      ? "Turunkan RAB ini menjadi lembar kerja RAP (termasuk tarikan kebutuhan material AHSP)?"
+      : "Untuk menurunkan ke RAP, RAB ini akan otomatis disetujui & dikunci terlebih dahulu. Lanjutkan?";
+    if (!confirm(confirmMsg)) return;
+    try {
+      setPendingAction("derive-rap");
+      setError(null);
+      const rap = await createRapFromRab(rabId, { targetSavingsPercent: 5 });
+      router.push(`/cost-control/rap/${rap.id}`);
+    } catch (err: any) {
+      setError(err?.message || "Gagal menurunkan RAB ke RAP.");
       setPendingAction(null);
     }
   };
@@ -758,6 +775,28 @@ export default function RabDetailWorksheetPage() {
             <FileText className="h-3.5 w-3.5 text-zinc-500" />
             Export PDF
           </button>
+
+          {rab && (rab.items?.length || 0) > 0 && (
+            <button
+              type="button"
+              onClick={handleDeriveToRap}
+              disabled={pendingAction !== null}
+              aria-busy={pendingAction === "derive-rap"}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {pendingAction === "derive-rap" ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Menurunkan RAP...
+                </>
+              ) : (
+                <>
+                  <Layers className="h-3.5 w-3.5" />
+                  Turunkan ke RAP (Material)
+                </>
+              )}
+            </button>
+          )}
 
           {!rab?.is_locked ? (
             <>
