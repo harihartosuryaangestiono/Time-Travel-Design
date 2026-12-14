@@ -93,7 +93,7 @@ export default function SetupOrganizationPage() {
                 value={formData.address}
                 onChange={(e) => setFormData({ ...formData, address: e.target.value })}
                 className="mt-2 block w-full rounded-xl border border-zinc-200 bg-white px-4 py-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 transition-all shadow-sm"
-                placeholder="HQ Studio / Atelier address"
+                placeholder="Jl. Melur No. 9, Pangkalan Jati, Cinere, Depok"
               />
             </div>
 
@@ -119,7 +119,7 @@ export default function SetupOrganizationPage() {
                   value={formData.email}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                   className="mt-2 block w-full rounded-xl border border-zinc-200 bg-white px-4 py-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 transition-all shadow-sm"
-                  placeholder="finance@timetraveldesign.com"
+                  placeholder="timetraveldnb@gmail.com"
                 />
               </div>
             </div>

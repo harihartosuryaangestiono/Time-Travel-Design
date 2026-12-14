@@ -182,8 +182,10 @@ describe("RAB Excel export", () => {
     expect(outputSheet.headerFooter.oddFooter).toContain("Halaman &P dari &N");
     expect(outputSheet.getRow(longItemRow + 1).getCell(3).value).toBe(1.25);
     expect(outputSheet.getRow(longItemRow + 1).getCell(5).value).toBe(800.16);
-    expect(values.at(-1)?.[0]).toBe("GRAND TOTAL");
-    expect(values.at(-1)?.[5]).toBe(70_574.11);
+    const grandTotalRow = values.find((row) => row[0] === "GRAND TOTAL");
+    expect(grandTotalRow?.[5]).toBe(70_574.11);
+    expect(values.some((row) => row[4] === "Hormat kami,")).toBe(true);
+    expect(values.at(-1)?.[4]).toBe("Time Travel Design");
 
     const finalXlsx = XLSX.read(bytes, { type: "buffer", cellStyles: true });
     const finalWorksheet = finalXlsx.Sheets["RAB Penawaran"];
@@ -202,6 +204,7 @@ describe("RAB Excel export", () => {
     expect(images[0].range.tl.col).toBeCloseTo(0.2, 1);
     expect(images[0].range.tl.row).toBeCloseTo(0.08, 2);
     expect(worksheet?.getCell("C1").value).toContain("Jl. Contoh No. 123");
+    expect(worksheet?.getCell("C1").value).not.toContain("Telepon");
     expect(worksheet?.getCell("C1").alignment.horizontal).toBe("left");
   });
 

@@ -3,7 +3,6 @@
 import { Fragment, useEffect, useState, useCallback, useMemo } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import Image from "next/image";
 import {
   Calculator,
   ArrowLeft,
@@ -100,6 +99,7 @@ export default function RabDetailWorksheetPage() {
   const [rab, setRab] = useState<RabProjectItem | null>(null);
   const [ahspCatalog, setAhspCatalog] = useState<MasterAhspItem[]>([]);
   const [organizationProfile, setOrganizationProfile] = useState<RabOrganizationProfile | null>(null);
+  const [printLogoSrc, setPrintLogoSrc] = useState<string>(RAB_BRAND_LOGO_PATH);
   const [isLoading, setIsLoading] = useState(true);
   const [isExportingExcel, setIsExportingExcel] = useState(false);
   const [pendingAction, setPendingAction] = useState<
@@ -207,6 +207,28 @@ export default function RabDetailWorksheetPage() {
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  const loadPrintLogoDataUrl = useCallback(async () => {
+    try {
+      const response = await fetch(RAB_BRAND_LOGO_PATH);
+      if (!response.ok) return RAB_BRAND_LOGO_PATH;
+      const blob = await response.blob();
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : RAB_BRAND_LOGO_PATH);
+        reader.onerror = () => reject(new Error("Failed to read brand logo"));
+        reader.readAsDataURL(blob);
+      });
+      setPrintLogoSrc(dataUrl);
+      return dataUrl;
+    } catch {
+      return RAB_BRAND_LOGO_PATH;
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPrintLogoDataUrl();
+  }, [loadPrintLogoDataUrl]);
 
   // Group items by division
   const divisionGroups = useMemo(() => {
@@ -464,8 +486,11 @@ export default function RabDetailWorksheetPage() {
     }
   };
 
-  const handleExportPdf = () => {
+  const handleExportPdf = async () => {
     if (!rab || !organizationProfile) return;
+    if (!printLogoSrc.startsWith("data:")) {
+      await loadPrintLogoDataUrl();
+    }
     const previousTitle = document.title;
     document.title = `${rab.rab_number}_V${rab.version}`;
     window.addEventListener("afterprint", () => {
@@ -545,12 +570,11 @@ export default function RabDetailWorksheetPage() {
 
           #rab-print-document .rab-print-logo {
             display: block;
-            width: 160px;
+            width: 150px;
             height: auto;
-            max-height: 82px;
+            max-height: 76px;
             object-fit: contain;
             object-position: left center;
-            filter: brightness(0);
           }
 
           #rab-print-document .rab-print-contact {
@@ -686,6 +710,30 @@ export default function RabDetailWorksheetPage() {
           #rab-print-document .rab-print-grand-total td:last-child {
             white-space: nowrap;
           }
+
+          #rab-print-document .rab-print-signature {
+            display: flex;
+            justify-content: flex-end;
+            margin-top: 26px;
+            break-inside: avoid;
+            page-break-inside: avoid;
+          }
+
+          #rab-print-document .rab-print-signature-box {
+            width: 220px;
+            text-align: center;
+          }
+
+          #rab-print-document .rab-print-signature-space {
+            height: 60px;
+          }
+
+          #rab-print-document .rab-print-signature-name {
+            border-top: 1px solid #${RAB_EXPORT_COLORS.black};
+            padding-top: 6px;
+            font-weight: 700;
+            color: #${RAB_EXPORT_COLORS.black};
+          }
         }
       `}</style>
 
@@ -693,17 +741,16 @@ export default function RabDetailWorksheetPage() {
         {rab && organizationProfile && (
           <>
             <header className="rab-print-header">
-              <Image
-                src={RAB_BRAND_LOGO_PATH}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={printLogoSrc}
                 alt="Logo Time Travel Design"
-                width={160}
-                height={82}
-                unoptimized
+                loading="eager"
+                decoding="sync"
                 className="rab-print-logo"
               />
               <div className="rab-print-contact">
                 {organizationProfile.address && <div>{organizationProfile.address}</div>}
-                {organizationProfile.phone && <div>Telepon {organizationProfile.phone}</div>}
                 {organizationProfile.email && <div>Email {organizationProfile.email}</div>}
               </div>
             </header>
@@ -805,6 +852,14 @@ export default function RabDetailWorksheetPage() {
             </table>
 
             {rab.notes && <p><strong>Catatan:</strong> {rab.notes}</p>}
+
+            <div className="rab-print-signature">
+              <div className="rab-print-signature-box">
+                <div>Hormat kami,</div>
+                <div className="rab-print-signature-space" />
+                <div className="rab-print-signature-name">Time Travel Design</div>
+              </div>
+            </div>
           </>
         )}
       </div>

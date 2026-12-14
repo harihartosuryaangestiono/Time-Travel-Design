@@ -149,7 +149,6 @@ export function createRabExcelWorkbook(
   const projectName = rab.project?.name?.trim() || rab.title.trim();
   const companyContact = [
     company.address?.trim(),
-    company.phone?.trim() ? `Telepon ${company.phone.trim()}` : "",
     company.email?.trim() ? `Email ${company.email.trim()}` : "",
   ].filter(Boolean).join("\n");
   const logoRow = rows.length;
@@ -234,6 +233,15 @@ export function createRabExcelWorkbook(
   }
   addSummaryRow("GRAND TOTAL", rab.grand_total, "grand");
 
+  const signatureSpacerRow = rows.length;
+  rows.push([]);
+  const signatureLabelRow = rows.length;
+  rows.push(["", "", "", "", "Hormat kami,", ""]);
+  const signatureSpaceRow = rows.length;
+  rows.push(["", "", "", "", "", ""]);
+  const signatureNameRow = rows.length;
+  rows.push(["", "", "", "", "Time Travel Design", ""]);
+
   const worksheet = XLSX.utils.aoa_to_sheet(rows);
   worksheet["!merges"] = [
     { s: { r: logoRow, c: 2 }, e: { r: logoRow, c: 5 } },
@@ -246,6 +254,9 @@ export function createRabExcelWorkbook(
     ...subGroupRows.map((row) => ({ s: { r: row, c: 1 }, e: { r: row, c: 5 } })),
     ...subtotalRows.map((row) => ({ s: { r: row, c: 0 }, e: { r: row, c: 4 } })),
     ...summaryRows.map(({ row }) => ({ s: { r: row, c: 0 }, e: { r: row, c: 4 } })),
+    { s: { r: signatureLabelRow, c: 4 }, e: { r: signatureLabelRow, c: 5 } },
+    { s: { r: signatureSpaceRow, c: 4 }, e: { r: signatureSpaceRow, c: 5 } },
+    { s: { r: signatureNameRow, c: 4 }, e: { r: signatureNameRow, c: 5 } },
   ];
   worksheet["!cols"] = [
     { wch: 7 },
@@ -266,7 +277,11 @@ export function createRabExcelWorkbook(
                   : itemRowHeights.get(row) ?? (
                   subtotalRows.includes(row) ? 23
                     : summaryRows.some((summary) => summary.row === row) ? 25
-                      : 9
+                      : row === signatureSpacerRow ? 14
+                        : row === signatureLabelRow ? 20
+                          : row === signatureSpaceRow ? 48
+                            : row === signatureNameRow ? 22
+                              : 9
                 ),
   }));
   worksheet["!margins"] = {
@@ -408,6 +423,16 @@ export function createRabExcelWorkbook(
     if (amountCell) amountCell.z = isGrandTotal ? '"Rp" #,##0.########' : NUMBER_FORMAT;
   });
 
+  applyRowStyle(worksheet, signatureLabelRow, 4, 5, {
+    font: { name: "Arial", sz: 9, color: { rgb: COLORS.black } },
+    alignment: { horizontal: "center", vertical: "center" },
+  });
+  applyRowStyle(worksheet, signatureNameRow, 4, 5, {
+    font: { name: "Arial", sz: 9, bold: true, color: { rgb: COLORS.black } },
+    alignment: { horizontal: "center", vertical: "center" },
+    border: { top: { style: "thin", color: { rgb: COLORS.black } } },
+  });
+
   const workbook = XLSX.utils.book_new();
   workbook.Props = {
     Title: `RAB ${rab.rab_number}`,
@@ -481,10 +506,15 @@ function addPaginationBreaks(worksheet: import("exceljs").Worksheet, headerRow: 
 
   let summaryStartRow = 0;
   let summaryEndRow = 0;
+  let signatureStartRow = 0;
+  let signatureEndRow = 0;
   worksheet.eachRow((row, rowNumber) => {
     const label = String(row.getCell(1).value ?? "");
+    const signatureCell = String(row.getCell(5).value ?? "");
     if (label === "Total Semua Pekerjaan") summaryStartRow = rowNumber;
     if (label === "GRAND TOTAL") summaryEndRow = rowNumber;
+    if (signatureCell === "Hormat kami,") signatureStartRow = rowNumber;
+    if (signatureCell === "Time Travel Design") signatureEndRow = rowNumber;
   });
 
   for (let rowNumber = headerRow + 1; rowNumber <= worksheet.rowCount; rowNumber += 1) {
@@ -495,12 +525,19 @@ function addPaginationBreaks(worksheet: import("exceljs").Worksheet, headerRow: 
     const isCategory = typeof firstCell === "string" && /^[A-Z]$/.test(firstCell);
     const isSubDivision = firstCell === "" && typeof secondCell === "string" && secondCell.length > 0 && thirdCell === "";
     const isSummaryStart = rowNumber === summaryStartRow;
+    const isSignatureStart = rowNumber === signatureStartRow;
     let keepBlockHeight = rowHeight(rowNumber);
     if (isCategory || isSubDivision) keepBlockHeight += rowHeight(rowNumber + 1);
     if (isSummaryStart && summaryEndRow >= summaryStartRow) {
       keepBlockHeight = 0;
       for (let summaryRow = summaryStartRow; summaryRow <= summaryEndRow; summaryRow += 1) {
         keepBlockHeight += rowHeight(summaryRow);
+      }
+    }
+    if (isSignatureStart && signatureEndRow >= signatureStartRow) {
+      keepBlockHeight = 0;
+      for (let sigRow = signatureStartRow; sigRow <= signatureEndRow; sigRow += 1) {
+        keepBlockHeight += rowHeight(sigRow);
       }
     }
 

@@ -6,6 +6,7 @@ import { requireAuthUser } from "@/lib/auth/auth";
 import { createClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit/auditLogger";
 import { calculateRab } from "@/lib/cost-control/rabCalculations";
+import { normalizeOrganizationContact } from "@/lib/companyProfile";
 
 const RAB_EDIT_ROLES = ["OWNER", "FINANCE", "PROJECT_MANAGER"];
 
@@ -242,7 +243,7 @@ export async function getRabOrganizationProfile(): Promise<RabOrganizationProfil
     throw new Error(`Gagal memuat identitas perusahaan untuk kop RAB: ${error?.message || "Data perusahaan tidak ditemukan."}`);
   }
 
-  return data;
+  return normalizeOrganizationContact(data);
 }
 
 export async function updateRabProject(input: {

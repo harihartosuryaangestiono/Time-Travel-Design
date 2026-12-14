@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { Save, Loader2, Building2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { normalizeOrganizationContact } from "@/lib/companyProfile";
 
 export default function OrganizationSettingsContent() {
   const [organization, setOrganization] = useState<any>(null);
@@ -28,7 +29,8 @@ export default function OrganizationSettingsContent() {
         .single();
 
       if (!membership?.organization) return;
-      const org = Array.isArray(membership.organization) ? membership.organization[0] : membership.organization;
+      const rawOrg = Array.isArray(membership.organization) ? membership.organization[0] : membership.organization;
+      const org = normalizeOrganizationContact(rawOrg);
 
       setOrganization(org);
       setFormData({
@@ -55,7 +57,12 @@ export default function OrganizationSettingsContent() {
       const supabase = createClient();
       await supabase
         .from("organizations")
-        .update(formData)
+        .update({
+          name: formData.name.trim(),
+          address: formData.address.trim() || null,
+          phone: formData.phone.trim() || null,
+          email: formData.email.trim() || null,
+        })
         .eq("id", organization.id);
 
       setSaved(true);

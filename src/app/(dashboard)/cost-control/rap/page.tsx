@@ -17,18 +17,22 @@ import {
   Sliders,
   DollarSign,
   TrendingDown,
+  Trash2,
   X,
   Loader2,
 } from "lucide-react";
 import {
   getRapProjects,
+  getRapManagementPermissions,
   createRapFromRab,
+  deleteRapProject,
   RapProjectItem,
 } from "@/app/actions/cost-control/rapActions";
 import { getRabProjects, RabProjectItem } from "@/app/actions/cost-control/rabActions";
 import { getProjects } from "@/app/actions/projectActions";
 import { StatCard } from "@/components/ui/StatCard";
 import { Badge } from "@/components/ui/Badge";
+import { DeleteConfirmDialog } from "@/components/modals/DeleteConfirmDialog";
 
 function formatCurrency(amount: number) {
   return new Intl.NumberFormat("id-ID", {
@@ -49,6 +53,9 @@ export default function RapListPage() {
 
   const [isLoading, setIsLoading] = useState(true);
   const [isDeriving, setIsDeriving] = useState(false);
+  const [canDeleteRaps, setCanDeleteRaps] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<RapProjectItem | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -63,12 +70,14 @@ export default function RapListPage() {
     try {
       setIsLoading(true);
       setError(null);
-      const [raps, rabs, projList] = await Promise.all([
+      const [raps, rabs, projList, permissions] = await Promise.all([
         getRapProjects(selectedProjectId === "ALL" ? undefined : selectedProjectId),
         getRabProjects(selectedProjectId === "ALL" ? undefined : selectedProjectId),
         getProjects(),
+        getRapManagementPermissions(),
       ]);
       setRapList(raps);
+      setCanDeleteRaps(permissions.canDelete);
       const validRabs = rabs.filter((r) => r.status === "APPROVED" || r.status === "SUBMITTED" || r.status === "DRAFT");
       setApprovedRabs(validRabs);
       setProjects((projList || []).map((p: any) => ({ id: p.id, name: p.name, code: p.code })));
@@ -273,12 +282,26 @@ export default function RapListPage() {
                       <Badge variant="neutral">{rap.status}</Badge>
                     </td>
                     <td className="px-4 py-3 text-center">
-                      <Link
-                        href={`/cost-control/rap/${rap.id}`}
-                        className="inline-flex items-center gap-1 rounded-lg bg-zinc-950 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-black transition shadow-xs"
-                      >
-                        Detail RAP & Realisasi <ArrowRight className="h-3 w-3" />
-                      </Link>
+                      <div className="flex items-center justify-center gap-1.5">
+                        {canDeleteRaps && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(rap)}
+                            disabled={isDeleting}
+                            title="Hapus RAP"
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2 py-1.5 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Hapus
+                          </button>
+                        )}
+                        <Link
+                          href={`/cost-control/rap/${rap.id}`}
+                          className="inline-flex items-center gap-1 rounded-lg bg-zinc-950 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-black transition shadow-xs"
+                        >
+                          Detail RAP & Realisasi <ArrowRight className="h-3 w-3" />
+                        </Link>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -358,6 +381,33 @@ export default function RapListPage() {
           </div>
         </div>
       )}
+
+      <DeleteConfirmDialog
+        isOpen={!!deleteTarget}
+        title="Hapus Dokumen RAP"
+        description="Apakah Anda yakin ingin menghapus dokumen RAP ini beserta seluruh item anggaran di dalamnya? Tindakan ini tidak dapat dibatalkan."
+        itemName={deleteTarget ? `${deleteTarget.rap_number} • ${deleteTarget.title}` : undefined}
+        confirmLabel="Hapus RAP"
+        deletingLabel="Menghapus..."
+        cancelLabel="Batal"
+        isDeleting={isDeleting}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTarget) return;
+          try {
+            setIsDeleting(true);
+            setError(null);
+            await deleteRapProject(deleteTarget.id);
+            setSuccessMsg(`RAP "${deleteTarget.title}" berhasil dihapus.`);
+            setDeleteTarget(null);
+            await fetchData();
+          } catch (err: any) {
+            setError(err?.message || "Gagal menghapus RAP.");
+          } finally {
+            setIsDeleting(false);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -667,3 +667,50 @@ export async function getBudgetVsActualComparison(projectId: string): Promise<Bu
     items,
   };
 }
+
+export async function getRapManagementPermissions() {
+  const user = await requireAuthUser();
+  return {
+    canEdit: RAP_EDITOR_ROLES.includes(user.role),
+    canDelete: user.role === "OWNER",
+  };
+}
+
+export async function deleteRapProject(rapId: string) {
+  const user = await requireAuthUser();
+  if (user.role !== "OWNER") {
+    throw new Error("Hanya Owner (Dustin / Emir) yang dapat menghapus RAP.");
+  }
+
+  const supabase = await createClient();
+  const { data: rap, error: lookupError } = await supabase
+    .from("rap_projects")
+    .select("id")
+    .eq("id", rapId)
+    .eq("organization_id", user.organizationId)
+    .maybeSingle();
+
+  if (lookupError) throw new Error(`Gagal memeriksa RAP sebelum dihapus: ${lookupError.message}`);
+  if (!rap) throw new Error("RAP tidak ditemukan.");
+
+  const { data: deleted, error } = await supabase
+    .from("rap_projects")
+    .delete()
+    .eq("id", rapId)
+    .eq("organization_id", user.organizationId)
+    .select("id")
+    .maybeSingle();
+
+  if (error) throw new Error(`Gagal menghapus RAP: ${error.message}`);
+  if (!deleted) throw new Error("RAP tidak ditemukan atau tidak dapat dihapus.");
+
+  await logAudit(user, {
+    action: "DELETE_RAP_PROJECT",
+    entityType: "rap_projects",
+    entityId: rapId,
+  });
+
+  revalidatePath("/cost-control/rap");
+  revalidatePath("/cost-control");
+  return { success: true };
+}

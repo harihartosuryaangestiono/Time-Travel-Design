@@ -13,9 +13,9 @@ async function main() {
   const org = await prisma.organization.create({
     data: {
       name: "TimeTravelDesign",
-      address: "Jl. Arsitektur No. 123, Jakarta Selatan",
-      phone: "021-12345678",
-      email: "info@timetraveldesign.com",
+      address: "Jl. Melur No. 9, Pangkalan Jati, Cinere, Depok",
+      phone: null,
+      email: "timetraveldnb@gmail.com",
     },
   });
 
