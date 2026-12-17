@@ -478,7 +478,7 @@ export default function RabDetailWorksheetPage() {
   };
 
   const handleCreateRevision = async () => {
-    if (!confirm("Buat revisi baru (versi berikutnya) dari RAB ini?")) return;
+    if (!confirm("Buat alternatif versi baru yang bisa diedit? RAB approved ini akan tetap tersimpan tanpa perubahan.")) return;
     try {
       setPendingAction("revision");
       setError(null);
@@ -1079,7 +1079,7 @@ export default function RabDetailWorksheetPage() {
               ) : (
                 <>
                   <Copy className="h-3.5 w-3.5" />
-                  Buat Revisi (V{(rab?.version || 1) + 1})
+                  Buat Revisi (Versi Berikutnya)
                 </>
               )}
             </button>

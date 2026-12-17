@@ -1042,83 +1042,18 @@ export async function createNewRabVersion(rabId: string) {
   assertCanEditRab(user.role);
   const supabase = await createClient();
 
-  const sourceRab = await getRabProjectDetail(rabId);
-
-  const nextVersion = (sourceRab.version || 1) + 1;
-  const newRabNumber = `${sourceRab.rab_number}-V${nextVersion}`;
-
-  // Insert new version header
-  const { data: newRab, error: insertErr } = await supabase
-    .from("rab_projects")
-    .insert({
-      organization_id: user.organizationId,
-      project_id: sourceRab.project_id,
-      rab_number: newRabNumber,
-      title: `${sourceRab.title} (Revisi V${nextVersion})`,
-      client_name: sourceRab.client_name,
-      project_location: sourceRab.project_location,
-      date: new Date().toISOString(),
-      version: nextVersion,
-      status: "DRAFT",
-      is_locked: false,
-      profit_type: sourceRab.profit_type,
-      profit_percentage: sourceRab.profit_percentage,
-      overhead_percentage: sourceRab.overhead_percentage,
-      contingency_percentage: sourceRab.contingency_percentage,
-      tax_percentage: sourceRab.tax_percentage,
-      notes: `Dibuat dari versi ${sourceRab.version}`,
-      created_by: user.profileId || user.id,
-    })
-    .select()
-    .single();
-
-  if (insertErr) throw new Error(`Gagal membuat revisi RAB: ${insertErr.message}`);
-
-  // Clone items and components
-  for (const item of sourceRab.items || []) {
-    const { data: newItem } = await supabase
-      .from("rab_items")
-      .insert({
-        organization_id: user.organizationId,
-        rab_id: newRab.id,
-        division: item.division,
-        sub_division: item.sub_division,
-        item_code: item.item_code,
-        item_name: item.item_name,
-        notes: item.notes ?? null,
-        unit: item.unit,
-        volume: item.volume,
-        material_unit_cost: item.material_unit_cost,
-        labor_unit_cost: item.labor_unit_cost,
-        equipment_unit_cost: item.equipment_unit_cost,
-        unit_hpp: item.unit_hpp,
-        total_hpp: item.total_hpp,
-        unit_price: item.unit_price,
-        total_price: item.total_price,
-        sort_order: item.sort_order,
-      })
-      .select("id")
-      .single();
-
-    if (newItem && item.components && item.components.length > 0) {
-      const clonedComps = item.components.map((c) => ({
-        rab_item_id: newItem.id,
-        component_type: c.component_type,
-        name: c.name,
-        coefficient: c.coefficient,
-        unit: c.unit,
-        unit_price: c.unit_price,
-        subtotal: c.subtotal,
-      }));
-      const { error: cloneCompErr } = await supabase.from("rab_item_components").insert(clonedComps);
-      if (cloneCompErr) {
-        throw new Error(`Gagal menyalin komponen AHSP ke revisi RAB: ${cloneCompErr.message}`);
-      }
-    }
+  const { data: newRabId, error } = await supabase.rpc("create_rab_revision", {
+    p_rab_id: rabId,
+  });
+  if (error) throw new Error(`Gagal membuat revisi RAB: ${error.message}`);
+  if (typeof newRabId !== "string" || !newRabId) {
+    throw new Error("Gagal membuat revisi RAB: server tidak mengembalikan dokumen baru.");
   }
 
-  await recalculateRab(newRab.id);
+  await recalculateRab(newRabId);
+  const newRab = await getRabProjectDetail(newRabId);
 
   revalidatePath("/cost-control/rab");
+  revalidatePath(`/cost-control/rab/${newRabId}`);
   return newRab;
 }
