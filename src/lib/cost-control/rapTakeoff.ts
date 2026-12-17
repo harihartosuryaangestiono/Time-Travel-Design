@@ -111,13 +111,39 @@ export function formatRapQuantity(value: number): string {
   }).format(safe);
 }
 
+export function normalizeAhspMatchText(value: string | null | undefined): string {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+const UNIT_ALIAS_MAP: Record<string, string> = {
+  "m²": "m2",
+  "m³": "m3",
+  "m'": "m1",
+  "m": "m1",
+  "btg": "batang",
+  "lbr": "lembar",
+  "bh": "buah",
+  "pcs": "buah",
+  "unit": "buah",
+  "gln": "galon",
+};
+
+export function normalizeAhspUnit(unit: string | null | undefined): string {
+  const normalized = normalizeAhspMatchText(unit);
+  return UNIT_ALIAS_MAP[normalized] ?? normalized;
+}
+
 /**
  * Menghitung kebutuhan material (Material Take-Off) dan upah (Labor Take-Off)
  * untuk seluruh item pekerjaan RAP berdasarkan koefisien komponen AHSP x volume RAB.
  */
 export function buildRapTakeoff(params: {
   items: RawRapWorkItemRow[];
-  componentsByRabItemId: Record<string, RawRabComponentRow[]>;
+  componentsByRabItemId?: Record<string, RawRabComponentRow[]>;
+  componentsByRapItemId?: Record<string, RawRabComponentRow[]>;
   wastePercent?: number;
 }): {
   items: RapWorkItemCalculated[];
@@ -144,17 +170,23 @@ export function buildRapTakeoff(params: {
     .sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0))
     .map((item) => {
       const vol = Number(item.volume || 0);
-      const rawComps = item.rab_item_id
-        ? params.componentsByRabItemId[item.rab_item_id] || []
-        : [];
+      const byRapItem = params.componentsByRapItemId?.[item.id];
+      const byRabItem = item.rab_item_id
+        ? params.componentsByRabItemId?.[item.rab_item_id]
+        : undefined;
+      const rawComps = (byRapItem && byRapItem.length > 0 ? byRapItem : byRabItem) || [];
 
       const itemComponents: RapItemComponentCalculated[] = rawComps.map((c) => {
         const coeff = Number(c.coefficient || 0);
         const up = Number(c.unit_price || 0);
         const sub = Number(c.subtotal ?? coeff * up);
         const baseQty = roundQty(vol * coeff);
+        const compType = String(c.component_type || "").trim().toUpperCase() as
+          | "MATERIAL"
+          | "LABOR"
+          | "EQUIPMENT";
 
-        const isMaterial = c.component_type === "MATERIAL";
+        const isMaterial = compType === "MATERIAL";
         const wastePct = isMaterial ? safeWastePercent : 0;
         const plannedQty = isMaterial ? roundQty(baseQty * wasteMultiplier) : baseQty;
         const plannedCost = roundCurrency(plannedQty * up);
@@ -199,7 +231,7 @@ export function buildRapTakeoff(params: {
               breakdowns: [breakdown],
             });
           }
-        } else if (c.component_type === "LABOR") {
+        } else if (compType === "LABOR") {
           totalLaborBudget += plannedCost;
           const existing = laborMap.get(key);
           if (existing) {
@@ -226,7 +258,7 @@ export function buildRapTakeoff(params: {
 
         return {
           id: c.id,
-          component_type: c.component_type,
+          component_type: compType,
           name: c.name,
           coefficient: coeff,
           unit: c.unit,

@@ -16,6 +16,14 @@ function assertCanEditRab(role: string) {
   }
 }
 
+function isMissingNotesColumnError(error: { code?: string; message?: string } | null): boolean {
+  return Boolean(
+    error &&
+      (error.code === "42703" || error.code === "PGRST204") &&
+      error.message?.includes("notes"),
+  );
+}
+
 export interface MasterAhspItem {
   id: string;
   organization_id: string;
@@ -100,6 +108,7 @@ export interface RabWorkItem {
   sub_division?: string | null;
   item_code?: string | null;
   item_name: string;
+  notes?: string | null;
   unit: string;
   volume: number;
   material_unit_cost: number;
@@ -227,6 +236,7 @@ export async function getRabManagementPermissions() {
   return {
     canEdit: RAB_EDIT_ROLES.includes(user.role),
     canDelete: ["OWNER", "PROJECT_MANAGER"].includes(user.role),
+    canApprove: ["OWNER", "PROJECT_MANAGER"].includes(user.role),
   };
 }
 
@@ -590,6 +600,7 @@ export async function addAhspItemToRab(input: {
   ahsp_id: string;
   division: string;
   sub_division?: string;
+  notes?: string;
   volume: number;
 }) {
   const user = await requireAuthUser();
@@ -638,32 +649,44 @@ export async function addAhspItemToRab(input: {
 
   const unitHpp = matCost + labCost + eqCost;
   const totalHpp = input.volume * unitHpp;
+  const trimmedNotes = input.notes?.trim() || null;
 
   // Insert rab_item
-  const { data: rabItem, error: itemErr } = await supabase
+  const insertPayload = {
+    organization_id: user.organizationId,
+    rab_id: input.rab_id,
+    division: input.division,
+    sub_division: input.sub_division || null,
+    item_code: ahsp.code,
+    item_name: ahsp.name,
+    unit: ahsp.unit,
+    volume: input.volume,
+    material_unit_cost: matCost,
+    labor_unit_cost: labCost,
+    equipment_unit_cost: eqCost,
+    unit_hpp: unitHpp,
+    total_hpp: totalHpp,
+    unit_price: unitHpp * 1.25, // initial markup preview
+    total_price: totalHpp * 1.25,
+    sort_order: 10,
+  };
+
+  let { data: rabItem, error: itemErr } = await supabase
     .from("rab_items")
-    .insert({
-      organization_id: user.organizationId,
-      rab_id: input.rab_id,
-      division: input.division,
-      sub_division: input.sub_division || null,
-      item_code: ahsp.code,
-      item_name: ahsp.name,
-      unit: ahsp.unit,
-      volume: input.volume,
-      material_unit_cost: matCost,
-      labor_unit_cost: labCost,
-      equipment_unit_cost: eqCost,
-      unit_hpp: unitHpp,
-      total_hpp: totalHpp,
-      unit_price: unitHpp * 1.25, // initial markup preview
-      total_price: totalHpp * 1.25,
-      sort_order: 10,
-    })
+    .insert({ ...insertPayload, notes: trimmedNotes })
     .select("id")
     .single();
 
-  if (itemErr) throw new Error(`Gagal menambahkan item ke RAB: ${itemErr.message}`);
+  if (isMissingNotesColumnError(itemErr)) {
+    if (trimmedNotes) {
+      throw new Error("Kolom Keterangan item RAB belum aktif di database. Jalankan migrasi rab_item_notes terlebih dahulu.");
+    }
+    const retry = await supabase.from("rab_items").insert(insertPayload).select("id").single();
+    rabItem = retry.data;
+    itemErr = retry.error;
+  }
+
+  if (itemErr || !rabItem) throw new Error(`Gagal menambahkan item ke RAB: ${itemErr?.message || "Unknown error"}`);
 
   // Insert components
   if (comps.length > 0) {
@@ -695,6 +718,7 @@ export async function addCustomRabItem(input: {
   sub_division?: string;
   item_code?: string;
   item_name: string;
+  notes?: string;
   unit: string;
   volume: number;
   material_unit_cost?: number;
@@ -717,31 +741,43 @@ export async function addCustomRabItem(input: {
   }
   const unitHpp = mat + lab + eq;
   const totalHpp = input.volume * unitHpp;
+  const trimmedNotes = input.notes?.trim() || null;
 
-  const { data: rabItem, error } = await supabase
+  const insertPayload = {
+    organization_id: user.organizationId,
+    rab_id: input.rab_id,
+    division: input.division.trim(),
+    sub_division: input.sub_division?.trim() || null,
+    item_code: input.item_code?.trim() || null,
+    item_name: input.item_name.trim(),
+    unit: input.unit.trim(),
+    volume: input.volume,
+    material_unit_cost: mat,
+    labor_unit_cost: lab,
+    equipment_unit_cost: eq,
+    unit_hpp: unitHpp,
+    total_hpp: totalHpp,
+    unit_price: unitHpp * 1.25,
+    total_price: totalHpp * 1.25,
+    sort_order: 20,
+  };
+
+  let { data: rabItem, error } = await supabase
     .from("rab_items")
-    .insert({
-      organization_id: user.organizationId,
-      rab_id: input.rab_id,
-      division: input.division.trim(),
-      sub_division: input.sub_division?.trim() || null,
-      item_code: input.item_code?.trim() || null,
-      item_name: input.item_name.trim(),
-      unit: input.unit.trim(),
-      volume: input.volume,
-      material_unit_cost: mat,
-      labor_unit_cost: lab,
-      equipment_unit_cost: eq,
-      unit_hpp: unitHpp,
-      total_hpp: totalHpp,
-      unit_price: unitHpp * 1.25,
-      total_price: totalHpp * 1.25,
-      sort_order: 20,
-    })
+    .insert({ ...insertPayload, notes: trimmedNotes })
     .select()
     .single();
 
-  if (error) throw new Error(`Gagal menambahkan item kustom: ${error.message}`);
+  if (isMissingNotesColumnError(error)) {
+    if (trimmedNotes) {
+      throw new Error("Kolom Keterangan item RAB belum aktif di database. Jalankan migrasi rab_item_notes terlebih dahulu.");
+    }
+    const retry = await supabase.from("rab_items").insert(insertPayload).select().single();
+    rabItem = retry.data;
+    error = retry.error;
+  }
+
+  if (error || !rabItem) throw new Error(`Gagal menambahkan item kustom: ${error?.message || "Unknown error"}`);
 
   await recalculateRab(input.rab_id);
   revalidatePath(`/cost-control/rab/${input.rab_id}`);
@@ -755,6 +791,7 @@ export async function updateRabItem(input: {
   sub_division?: string | null;
   item_code?: string | null;
   item_name: string;
+  notes?: string | null;
   unit: string;
   volume: number;
   material_unit_cost?: number;
@@ -785,27 +822,46 @@ export async function updateRabItem(input: {
 
   const unitHpp = mat + lab + eq;
   const totalHpp = input.volume * unitHpp;
+  const trimmedNotes = input.notes?.trim() || null;
 
-  const { data: updatedItem, error } = await supabase
+  const updatePayload = {
+    division,
+    sub_division: input.sub_division?.trim() || null,
+    item_code: input.item_code?.trim() || null,
+    item_name: itemName,
+    unit,
+    volume: input.volume,
+    material_unit_cost: mat,
+    labor_unit_cost: lab,
+    equipment_unit_cost: eq,
+    unit_hpp: unitHpp,
+    total_hpp: totalHpp,
+  };
+
+  let { data: updatedItem, error } = await supabase
     .from("rab_items")
-    .update({
-      division,
-      sub_division: input.sub_division?.trim() || null,
-      item_code: input.item_code?.trim() || null,
-      item_name: itemName,
-      unit,
-      volume: input.volume,
-      material_unit_cost: mat,
-      labor_unit_cost: lab,
-      equipment_unit_cost: eq,
-      unit_hpp: unitHpp,
-      total_hpp: totalHpp,
-    })
+    .update({ ...updatePayload, notes: trimmedNotes })
     .eq("id", input.item_id)
     .eq("rab_id", input.rab_id)
     .eq("organization_id", user.organizationId)
     .select()
     .single();
+
+  if (isMissingNotesColumnError(error)) {
+    if (trimmedNotes) {
+      throw new Error("Kolom Keterangan item RAB belum aktif di database. Jalankan migrasi rab_item_notes terlebih dahulu.");
+    }
+    const retry = await supabase
+      .from("rab_items")
+      .update(updatePayload)
+      .eq("id", input.item_id)
+      .eq("rab_id", input.rab_id)
+      .eq("organization_id", user.organizationId)
+      .select()
+      .single();
+    updatedItem = retry.data;
+    error = retry.error;
+  }
 
   if (error) throw new Error(`Gagal memperbarui item RAB: ${error.message}`);
   if (!updatedItem) throw new Error("Item RAB tidak ditemukan.");
@@ -864,6 +920,80 @@ export async function recalculateRab(
   revalidatePath(`/cost-control/rab/${rabId}`);
   revalidatePath("/cost-control/rab");
   return updatedRab;
+}
+
+export async function saveRabDraft(rabId: string) {
+  const user = await requireAuthUser();
+  assertCanEditRab(user.role);
+  const supabase = await createClient();
+  await ensureRabEditable(rabId, user.organizationId);
+
+  await recalculateRab(rabId);
+
+  const { data, error } = await supabase
+    .from("rab_projects")
+    .update({
+      status: "DRAFT",
+      is_locked: false,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", rabId)
+    .eq("organization_id", user.organizationId)
+    .select()
+    .single();
+
+  if (error) throw new Error(`Gagal menyimpan draft RAB: ${error.message}`);
+
+  await logAudit(user, {
+    action: "SAVE_RAB_DRAFT",
+    entityType: "rab_projects",
+    entityId: rabId,
+  });
+
+  revalidatePath(`/cost-control/rab/${rabId}`);
+  revalidatePath("/cost-control/rab");
+  return data;
+}
+
+export async function submitRabForApproval(rabId: string) {
+  const user = await requireAuthUser();
+  assertCanEditRab(user.role);
+  const supabase = await createClient();
+  await ensureRabEditable(rabId, user.organizationId);
+
+  const { count, error: itemsError } = await supabase
+    .from("rab_items")
+    .select("id", { count: "exact", head: true })
+    .eq("rab_id", rabId)
+    .eq("organization_id", user.organizationId);
+  if (itemsError) throw new Error(`Gagal memvalidasi item RAB: ${itemsError.message}`);
+  if (!count) throw new Error("RAB harus memiliki minimal satu item sebelum ditandai siap approve.");
+
+  await recalculateRab(rabId);
+
+  const { data, error } = await supabase
+    .from("rab_projects")
+    .update({
+      status: "SUBMITTED",
+      is_locked: false,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", rabId)
+    .eq("organization_id", user.organizationId)
+    .select()
+    .single();
+
+  if (error) throw new Error(`Gagal menyimpan RAB siap approve: ${error.message}`);
+
+  await logAudit(user, {
+    action: "SUBMIT_RAB_PROJECT",
+    entityType: "rab_projects",
+    entityId: rabId,
+  });
+
+  revalidatePath(`/cost-control/rab/${rabId}`);
+  revalidatePath("/cost-control/rab");
+  return data;
 }
 
 export async function approveRabProject(rabId: string) {
@@ -955,6 +1085,7 @@ export async function createNewRabVersion(rabId: string) {
         sub_division: item.sub_division,
         item_code: item.item_code,
         item_name: item.item_name,
+        notes: item.notes ?? null,
         unit: item.unit,
         volume: item.volume,
         material_unit_cost: item.material_unit_cost,

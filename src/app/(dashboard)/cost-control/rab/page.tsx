@@ -273,9 +273,9 @@ export default function RabProjectsListPage() {
           icon={Lock}
         />
         <StatCard
-          title="Draft / Dalam Pembahasan"
-          value={`${rabList.filter((r) => r.status === "DRAFT").length} Dokumen`}
-          subtitle="Tahap simulasi margin & koefisien"
+          title="Draft / Siap Approve"
+          value={`${rabList.filter((r) => r.status === "DRAFT" || r.status === "SUBMITTED").length} Dokumen`}
+          subtitle="Masih dapat diedit & dilanjutkan"
           icon={Clock}
         />
         <StatCard
@@ -305,8 +305,8 @@ export default function RabProjectsListPage() {
             </select>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {["ALL", "DRAFT", "APPROVED", "REVISED"].map((st) => (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {["ALL", "DRAFT", "SUBMITTED", "APPROVED", "REVISED"].map((st) => (
               <button
                 key={st}
                 onClick={() => setStatusFilter(st)}
@@ -316,7 +316,7 @@ export default function RabProjectsListPage() {
                     : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
                 }`}
               >
-                {st === "ALL" ? "Semua Status" : st}
+                {st === "ALL" ? "Semua Status" : st === "SUBMITTED" ? "SIAP APPROVE" : st}
               </button>
             ))}
           </div>
@@ -409,7 +409,7 @@ export default function RabProjectsListPage() {
                             : "neutral"
                         }
                       >
-                        {rab.status}
+                        {rab.status === "SUBMITTED" ? "SIAP APPROVE" : rab.status}
                       </Badge>
                     </td>
                     <td className="px-4 py-3 text-center">

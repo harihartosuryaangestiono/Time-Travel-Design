@@ -7,6 +7,8 @@ import { logAudit } from "@/lib/audit/auditLogger";
 import { convertMaterialQuantityToUsageUnit } from "@/lib/cost-control/materialUnits";
 import {
   buildRapTakeoff,
+  normalizeAhspMatchText,
+  normalizeAhspUnit,
   type MaterialTakeoffBreakdown,
   type RawRabComponentRow,
 } from "@/lib/cost-control/rapTakeoff";
@@ -180,11 +182,35 @@ export async function getRapProjectDetail(
   if (error || !rap) throw new Error(`RAP tidak ditemukan: ${error?.message}`);
 
   const rawItems = rap.items || [];
+  const rapItemIds = rawItems.map((i: any) => i.id).filter(Boolean) as string[];
   const rabItemIds = Array.from(
     new Set(rawItems.map((i: any) => i.rab_item_id).filter(Boolean)),
   ) as string[];
 
+  const componentsByRapItemId: Record<string, RawRabComponentRow[]> = {};
+  if (rapItemIds.length > 0) {
+    const { data: rapComps, error: rapCompsError } = await supabase
+      .from("rap_item_components")
+      .select("*")
+      .in("rap_item_id", rapItemIds);
+
+    if (rapCompsError) {
+      const code = (rapCompsError as { code?: string }).code;
+      if (code !== "42P01" && code !== "PGRST205") {
+        throw new Error(`Gagal memuat snapshot komponen RAP: ${rapCompsError.message}`);
+      }
+    } else {
+      for (const comp of rapComps || []) {
+        if (!componentsByRapItemId[comp.rap_item_id]) {
+          componentsByRapItemId[comp.rap_item_id] = [];
+        }
+        componentsByRapItemId[comp.rap_item_id].push(comp as RawRabComponentRow);
+      }
+    }
+  }
+
   const componentsByRabItemId: Record<string, RawRabComponentRow[]> = {};
+  const rabMetaById = new Map<string, { id: string; item_code?: string | null; item_name: string; unit: string }>();
   if (rabItemIds.length > 0) {
     const [{ data: comps, error: compsError }, { data: rabItemsMeta, error: rabItemsError }] =
       await Promise.all([
@@ -213,54 +239,100 @@ export async function getRapProjectDetail(
       componentsByRabItemId[comp.rab_item_id].push(comp as RawRabComponentRow);
     }
 
-    // Fallback ke Master AHSP jika ada item RAB yang komponennya belum tersimpan di rab_item_components
-    const missingRabItems = (rabItemsMeta || []).filter(
-      (ri: any) => !(componentsByRabItemId[ri.id]?.length > 0),
+    for (const ri of rabItemsMeta || []) {
+      rabMetaById.set(ri.id, ri as { id: string; item_code?: string | null; item_name: string; unit: string });
+    }
+  }
+
+  // Assign rab_item_components to any rap_item not yet satisfied by rap_item_components
+  for (const item of rawItems) {
+    if (!(componentsByRapItemId[item.id]?.length > 0) && item.rab_item_id) {
+      const rabComps = componentsByRabItemId[item.rab_item_id];
+      if (rabComps && rabComps.length > 0) {
+        componentsByRapItemId[item.id] = rabComps;
+      }
+    }
+  }
+
+  // Fallback ke Master AHSP untuk setiap item RAP yang belum punya komponen
+  // (termasuk saat RAB sumber telah dihapus sehingga rab_item_id menjadi NULL,
+  // atau saat item sebelumnya hanya punya komponen non-material padahal target_material_cost > 0).
+  const itemsNeedingAhspFallback = rawItems.filter((item: any) => {
+    const existing = componentsByRapItemId[item.id] || [];
+    if (existing.length === 0) return true;
+    const hasMaterial = existing.some(
+      (c) => String(c.component_type || "").trim().toUpperCase() === "MATERIAL",
     );
-    if (missingRabItems.length > 0) {
-      const { data: ahspList, error: ahspError } = await supabase
-        .from("master_ahsp")
-        .select(`
+    return !hasMaterial && Number(item.target_material_cost || 0) > 0;
+  });
+
+  if (itemsNeedingAhspFallback.length > 0) {
+    const { data: ahspList, error: ahspError } = await supabase
+      .from("master_ahsp")
+      .select(`
+        id,
+        code,
+        name,
+        unit,
+        components:master_ahsp_components(
           id,
-          code,
+          component_type,
           name,
+          coefficient,
           unit,
-          components:master_ahsp_components(
-            id,
-            component_type,
-            name,
-            coefficient,
-            unit,
-            unit_price,
-            subtotal
-          )
-        `)
-        .eq("organization_id", user.organizationId);
+          unit_price,
+          subtotal
+        )
+      `)
+      .eq("organization_id", user.organizationId);
 
-      if (ahspError) {
-        throw new Error(`Gagal memuat Master AHSP fallback: ${ahspError.message}`);
+    if (ahspError) {
+      throw new Error(`Gagal memuat Master AHSP fallback: ${ahspError.message}`);
+    }
+
+    const ahspByCode = new Map<string, any>();
+    const ahspByNameUnit = new Map<string, any>();
+    const ahspByName = new Map<string, any[]>();
+    for (const ahsp of ahspList || []) {
+      if (ahsp.code) {
+        ahspByCode.set(String(ahsp.code).trim().toUpperCase(), ahsp);
       }
+      const normName = normalizeAhspMatchText(ahsp.name);
+      const normUnit = normalizeAhspUnit(ahsp.unit);
+      ahspByNameUnit.set(`${normName}__${normUnit}`, ahsp);
+      const list = ahspByName.get(normName) || [];
+      list.push(ahsp);
+      ahspByName.set(normName, list);
+    }
 
-      const ahspByCode = new Map<string, any>();
-      const ahspByNameUnit = new Map<string, any>();
-      for (const ahsp of ahspList || []) {
-        if (ahsp.code) {
-          ahspByCode.set(String(ahsp.code).trim().toUpperCase(), ahsp);
-        }
-        const nameUnitKey = `${String(ahsp.name || "").trim().toLowerCase()}__${String(ahsp.unit || "").trim().toLowerCase()}`;
-        ahspByNameUnit.set(nameUnitKey, ahsp);
-      }
+    for (const item of itemsNeedingAhspFallback) {
+      const rabMeta = item.rab_item_id ? rabMetaById.get(item.rab_item_id) : undefined;
+      const candidateCode = rabMeta?.item_code;
+      const candidateName = rabMeta?.item_name || item.item_name;
+      const candidateUnit = rabMeta?.unit || item.unit;
 
-      for (const ri of missingRabItems) {
-        const byCode = ri.item_code
-          ? ahspByCode.get(String(ri.item_code).trim().toUpperCase())
-          : undefined;
-        const byNameUnit = ahspByNameUnit.get(
-          `${String(ri.item_name || "").trim().toLowerCase()}__${String(ri.unit || "").trim().toLowerCase()}`,
-        );
-        const matchedAhsp = byCode || byNameUnit;
-        if (matchedAhsp?.components?.length) {
-          componentsByRabItemId[ri.id] = matchedAhsp.components as RawRabComponentRow[];
+      const byCode = candidateCode
+        ? ahspByCode.get(String(candidateCode).trim().toUpperCase())
+        : undefined;
+      const normName = normalizeAhspMatchText(candidateName);
+      const normUnit = normalizeAhspUnit(candidateUnit);
+      const byNameUnit = ahspByNameUnit.get(`${normName}__${normUnit}`);
+      const nameMatches = ahspByName.get(normName) || [];
+      const uniqueByName = nameMatches.length === 1 ? nameMatches[0] : undefined;
+
+      const matchedAhsp = byCode || byNameUnit || uniqueByName;
+      if (matchedAhsp?.components?.length) {
+        const existing = componentsByRapItemId[item.id] || [];
+        const matchedComps = matchedAhsp.components as RawRabComponentRow[];
+        if (existing.length === 0) {
+          componentsByRapItemId[item.id] = matchedComps;
+        } else {
+          const ahspMaterials = matchedComps.filter(
+            (c) => String(c.component_type || "").trim().toUpperCase() === "MATERIAL",
+          );
+          if (ahspMaterials.length > 0) {
+            componentsByRapItemId[item.id] = [...existing, ...ahspMaterials];
+          }
         }
       }
     }
@@ -269,6 +341,7 @@ export async function getRapProjectDetail(
   const wastePercent = options?.wastePercent !== undefined ? options.wastePercent : 0;
   const takeoff = buildRapTakeoff({
     items: rawItems,
+    componentsByRapItemId,
     componentsByRabItemId,
     wastePercent,
   });

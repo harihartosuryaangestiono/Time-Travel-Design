@@ -1,5 +1,5 @@
 import type { CellStyle, WorkBook, WorkSheet } from "xlsx-js-style";
-import { groupDivisionItemsBySubDivision } from "./rabExportGrouping";
+import { groupDivisionItemsBySubDivision, sortDivisionGroups } from "./rabExportGrouping";
 
 export const RAB_BRAND_LOGO_PATH = "/images/logo-full-transparent.png";
 export const RAB_EXPORT_COLORS = {
@@ -43,6 +43,7 @@ export interface RabExcelExportInput {
     items: Array<{
       sub_division?: string | null;
       item_name: string;
+      notes?: string | null;
       unit: string;
       volume: number;
       unit_hpp: number;
@@ -188,7 +189,7 @@ export function createRabExcelWorkbook(
   ]);
 
   let itemNumber = 1;
-  groups.forEach((group, groupIndex) => {
+  sortDivisionGroups(groups).forEach((group, groupIndex) => {
     rows.push([String.fromCharCode(65 + groupIndex), group.division, "", "", "", ""]);
     groupRows.push(rows.length - 1);
     const subGroups = groupDivisionItemsBySubDivision(group.division, groupIndex, group.items);
@@ -198,9 +199,12 @@ export function createRabExcelWorkbook(
         subGroupRows.push(rows.length - 1);
       }
       subGroup.items.forEach((item) => {
+        const displayName = item.notes?.trim()
+          ? `${item.item_name}\nKet: ${item.notes.trim()}`
+          : item.item_name;
         rows.push([
           itemNumber++,
-          item.item_name,
+          displayName,
           item.volume,
           item.unit,
           item.unit_hpp,
@@ -208,7 +212,7 @@ export function createRabExcelWorkbook(
         ]);
         const itemRow = rows.length - 1;
         itemRows.push(itemRow);
-        itemRowHeights.set(itemRow, estimateWrappedHeight(item.item_name, 56));
+        itemRowHeights.set(itemRow, estimateWrappedHeight(displayName, 56));
       });
     });
     rows.push([`Subtotal ${group.division}`, "", "", "", "", group.subtotalHpp]);
@@ -275,14 +279,14 @@ export function createRabExcelWorkbook(
               : groupRows.includes(row) ? 23
                 : subGroupRows.includes(row) ? 21
                   : itemRowHeights.get(row) ?? (
-                  subtotalRows.includes(row) ? 23
-                    : summaryRows.some((summary) => summary.row === row) ? 25
-                      : row === signatureSpacerRow ? 14
-                        : row === signatureLabelRow ? 20
-                          : row === signatureSpaceRow ? 48
-                            : row === signatureNameRow ? 22
-                              : 9
-                ),
+                    subtotalRows.includes(row) ? 23
+                      : summaryRows.some((summary) => summary.row === row) ? 25
+                        : row === signatureSpacerRow ? 14
+                          : row === signatureLabelRow ? 20
+                            : row === signatureSpaceRow ? 48
+                              : row === signatureNameRow ? 22
+                                : 9
+                  ),
   }));
   worksheet["!margins"] = {
     left: 0.25,

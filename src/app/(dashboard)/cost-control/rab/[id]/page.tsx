@@ -22,17 +22,22 @@ import {
   DollarSign,
   FileSpreadsheet,
   FileText,
+  Save,
+  Send,
   X,
   Loader2,
 } from "lucide-react";
 import {
   getRabProjectDetail,
   getMasterAhspList,
+  getRabManagementPermissions,
   addAhspItemToRab,
   addCustomRabItem,
   updateRabItem,
   deleteRabItem,
   recalculateRab,
+  saveRabDraft,
+  submitRabForApproval,
   approveRabProject,
   createNewRabVersion,
   getRabOrganizationProfile,
@@ -50,7 +55,10 @@ import {
   RAB_EXPORT_COLORS,
   RAB_BRAND_LOGO_PATH,
 } from "@/lib/cost-control/rabExcelExport";
-import { groupDivisionItemsBySubDivision } from "@/lib/cost-control/rabExportGrouping";
+import {
+  groupAndSortRabDivisions,
+  groupDivisionItemsBySubDivision,
+} from "@/lib/cost-control/rabExportGrouping";
 
 function formatCurrency(amount: number) {
   return new Intl.NumberFormat("id-ID", {
@@ -99,11 +107,12 @@ export default function RabDetailWorksheetPage() {
   const [rab, setRab] = useState<RabProjectItem | null>(null);
   const [ahspCatalog, setAhspCatalog] = useState<MasterAhspItem[]>([]);
   const [organizationProfile, setOrganizationProfile] = useState<RabOrganizationProfile | null>(null);
+  const [permissions, setPermissions] = useState({ canEdit: false, canDelete: false, canApprove: false });
   const [printLogoSrc, setPrintLogoSrc] = useState<string>(RAB_BRAND_LOGO_PATH);
   const [isLoading, setIsLoading] = useState(true);
   const [isExportingExcel, setIsExportingExcel] = useState(false);
   const [pendingAction, setPendingAction] = useState<
-    "add-ahsp" | "add-custom" | "edit-item" | "delete-item" | "save-margin" | "approve" | "revision" | "derive-rap" | null
+    "add-ahsp" | "add-custom" | "edit-item" | "delete-item" | "save-margin" | "save-draft" | "submit-rab" | "approve" | "revision" | "derive-rap" | null
   >(null);
   const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
   const [editingItem, setEditingItem] = useState<RabWorkItem | null>(null);
@@ -124,6 +133,7 @@ export default function RabDetailWorksheetPage() {
     sub_division: "",
     item_code: "",
     item_name: "",
+    notes: "",
     unit: "",
     volume: 1,
     material_unit_cost: 0,
@@ -135,6 +145,7 @@ export default function RabDetailWorksheetPage() {
     category: "Pekerjaan Arsitektural",
     division: "III. PEKERJAAN ARSITEKTUR & FINISHING",
     sub_division: "Lantai & Dinding",
+    notes: "",
     volume: 100,
   });
 
@@ -143,6 +154,7 @@ export default function RabDetailWorksheetPage() {
     sub_division: "",
     item_code: "",
     item_name: "",
+    notes: "",
     unit: "ls",
     volume: 1,
     material_unit_cost: 0,
@@ -162,14 +174,16 @@ export default function RabDetailWorksheetPage() {
     try {
       setIsLoading(true);
       setError(null);
-      const [detail, ahspList, orgProfile] = await Promise.all([
+      const [detail, ahspList, orgProfile, userPermissions] = await Promise.all([
         getRabProjectDetail(rabId),
         getMasterAhspList(),
         getRabOrganizationProfile(),
+        getRabManagementPermissions(),
       ]);
       setRab(detail);
       setAhspCatalog(ahspList);
       setOrganizationProfile(orgProfile);
+      setPermissions(userPermissions);
       if (ahspList.length > 0) {
         setAhspPickForm((prev) => {
           const currentItem = ahspList.find((item) => item.id === prev.ahsp_id);
@@ -230,21 +244,10 @@ export default function RabDetailWorksheetPage() {
     void loadPrintLogoDataUrl();
   }, [loadPrintLogoDataUrl]);
 
-  // Group items by division
+  // Group items by division and sort Roman/numbered divisions (I., II., III., ...)
   const divisionGroups = useMemo(() => {
     if (!rab || !rab.items) return [];
-    const map = new Map<string, typeof rab.items>();
-    rab.items.forEach((it) => {
-      const list = map.get(it.division) || [];
-      list.push(it);
-      map.set(it.division, list);
-    });
-
-    return Array.from(map.entries()).map(([division, items]) => {
-      const subtotalHpp = items.reduce((sum, it) => sum + it.total_hpp, 0);
-      const subtotalSelling = items.reduce((sum, it) => sum + it.total_price, 0);
-      return { division, items, subtotalHpp, subtotalSelling };
-    });
+    return groupAndSortRabDivisions(rab.items);
   }, [rab]);
 
   const printableDivisionGroups = useMemo(() => {
@@ -299,9 +302,11 @@ export default function RabDetailWorksheetPage() {
         ahsp_id: ahspPickForm.ahsp_id,
         division: ahspPickForm.division,
         sub_division: ahspPickForm.sub_division,
+        notes: ahspPickForm.notes,
         volume: Number(ahspPickForm.volume),
       });
       await fetchData();
+      setAhspPickForm((prev) => ({ ...prev, notes: "" }));
       setSuccessMsg("Pekerjaan dari AHSP berhasil ditambahkan ke RAB.");
       setShowAhspPickerModal(false);
     } catch (err: any) {
@@ -323,6 +328,7 @@ export default function RabDetailWorksheetPage() {
         sub_division: customItemForm.sub_division,
         item_code: customItemForm.item_code,
         item_name: customItemForm.item_name,
+        notes: customItemForm.notes,
         unit: customItemForm.unit,
         volume: Number(customItemForm.volume),
         material_unit_cost: Number(customItemForm.material_unit_cost),
@@ -330,6 +336,7 @@ export default function RabDetailWorksheetPage() {
         equipment_unit_cost: Number(customItemForm.equipment_unit_cost),
       });
       await fetchData();
+      setCustomItemForm((prev) => ({ ...prev, item_code: "", item_name: "", notes: "" }));
       setSuccessMsg("Item kustom berhasil ditambahkan ke RAB.");
       setShowCustomItemModal(false);
     } catch (err: any) {
@@ -350,6 +357,7 @@ export default function RabDetailWorksheetPage() {
       sub_division: item.sub_division || "",
       item_code: item.item_code || "",
       item_name: item.item_name,
+      notes: item.notes || "",
       unit: item.unit,
       volume: item.volume,
       material_unit_cost: item.material_unit_cost,
@@ -372,6 +380,7 @@ export default function RabDetailWorksheetPage() {
         sub_division: editItemForm.sub_division,
         item_code: editItemForm.item_code,
         item_name: editItemForm.item_name,
+        notes: editItemForm.notes,
         unit: editItemForm.unit,
         volume: Number(editItemForm.volume),
         material_unit_cost: Number(editItemForm.material_unit_cost),
@@ -420,6 +429,34 @@ export default function RabDetailWorksheetPage() {
       setShowMarginModal(false);
     } catch (err: any) {
       setError(err?.message || "Gagal memperbarui margin.");
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const handleSaveDraft = async () => {
+    try {
+      setPendingAction("save-draft");
+      setError(null);
+      await saveRabDraft(rabId);
+      await fetchData();
+      setSuccessMsg("Draft RAB berhasil disimpan. Anda masih dapat mengedit dan melanjutkannya kapan saja.");
+    } catch (err: any) {
+      setError(err?.message || "Gagal menyimpan draft RAB.");
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const handleSubmitForApproval = async () => {
+    try {
+      setPendingAction("submit-rab");
+      setError(null);
+      await submitRabForApproval(rabId);
+      await fetchData();
+      setSuccessMsg("RAB selesai disimpan dan ditandai Siap Approve. Dokumen masih dapat diedit sebelum disetujui & dikunci.");
+    } catch (err: any) {
+      setError(err?.message || "Gagal menyimpan status siap approve RAB.");
     } finally {
       setPendingAction(null);
     }
@@ -769,16 +806,18 @@ export default function RabDetailWorksheetPage() {
             <table>
               <colgroup>
                 <col style={{ width: "5%" }} />
-                <col style={{ width: "45%" }} />
-                <col style={{ width: "10%" }} />
-                <col style={{ width: "8%" }} />
-                <col style={{ width: "16%" }} />
-                <col style={{ width: "16%" }} />
+                <col style={{ width: "33%" }} />
+                <col style={{ width: "17%" }} />
+                <col style={{ width: "9%" }} />
+                <col style={{ width: "7%" }} />
+                <col style={{ width: "14%" }} />
+                <col style={{ width: "15%" }} />
               </colgroup>
               <thead>
                 <tr>
                   <th>No</th>
                   <th>Uraian Pekerjaan</th>
+                  <th>Keterangan</th>
                   <th>Volume</th>
                   <th>Satuan</th>
                   <th>Harga Satuan (Rp)</th>
@@ -788,21 +827,21 @@ export default function RabDetailWorksheetPage() {
               <tbody>
                 {divisionGroups.length === 0 && (
                   <tr>
-                    <td colSpan={6}>Belum ada item pekerjaan pada RAB ini.</td>
+                    <td colSpan={7}>Belum ada item pekerjaan pada RAB ini.</td>
                   </tr>
                 )}
                 {printableDivisionGroups.map((group, groupIndex) => (
                   <Fragment key={group.division}>
                     <tr className="rab-print-category">
                       <td className="rab-print-center">{String.fromCharCode(65 + groupIndex)}</td>
-                      <td colSpan={5} className="rab-print-description">{group.division}</td>
+                      <td colSpan={6} className="rab-print-description">{group.division}</td>
                     </tr>
                     {group.subGroups.map((subGroup, subIndex) => (
                       <Fragment key={`${group.division}-${subGroup.subDivision ?? "none"}-${subIndex}`}>
                         {subGroup.heading && (
                           <tr className="rab-print-subdivision">
                             <td />
-                            <td colSpan={5} className="rab-print-description">{subGroup.heading}</td>
+                            <td colSpan={6} className="rab-print-description">{subGroup.heading}</td>
                           </tr>
                         )}
                         {subGroup.items.map((item) => (
@@ -815,6 +854,7 @@ export default function RabDetailWorksheetPage() {
                           >
                             <td className="rab-print-center">{item.printIndex}</td>
                             <td className="rab-print-description">{item.item_name}</td>
+                            <td className="rab-print-description">{item.notes?.trim() || "-"}</td>
                             <td className="rab-print-number">{formatDocumentNumber(item.volume)}</td>
                             <td className="rab-print-center">{item.unit}</td>
                             <td className="rab-print-number">{formatDocumentCurrency(item.unit_price)}</td>
@@ -824,7 +864,7 @@ export default function RabDetailWorksheetPage() {
                       </Fragment>
                     ))}
                     <tr className="rab-print-subtotal">
-                      <td colSpan={5}>Subtotal {group.division}</td>
+                      <td colSpan={6}>Subtotal {group.division}</td>
                       <td className="rab-print-number">{formatDocumentCurrency(group.subtotalSelling)}</td>
                     </tr>
                   </Fragment>
@@ -876,8 +916,16 @@ export default function RabDetailWorksheetPage() {
           <div>
             <div className="flex items-center gap-2">
               <span className="text-xs font-mono font-bold text-zinc-500">{rab?.rab_number}</span>
-              <Badge variant={rab?.status === "APPROVED" ? "success" : "neutral"}>
-                {rab?.status}
+              <Badge
+                variant={
+                  rab?.status === "APPROVED"
+                    ? "success"
+                    : rab?.status === "SUBMITTED"
+                    ? "info"
+                    : "neutral"
+                }
+              >
+                {rab?.status === "SUBMITTED" ? "SIAP APPROVE" : rab?.status}
               </Badge>
               {rab?.is_locked && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-500">
@@ -941,32 +989,80 @@ export default function RabDetailWorksheetPage() {
 
           {!rab?.is_locked ? (
             <>
-              <button
-                onClick={() => setShowMarginModal(true)}
-                disabled={pendingAction !== null}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 transition shadow-sm"
-              >
-                <Sliders className="h-3.5 w-3.5 text-zinc-500" />
-                Atur Margin Owner
-              </button>
-              <button
-                onClick={handleApprove}
-                disabled={pendingAction !== null}
-                aria-busy={pendingAction === "approve"}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-70"
-              >
-                {pendingAction === "approve" ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Menyetujui...
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="h-4 w-4" />
-                    Setujui & Kunci RAB
-                  </>
-                )}
-              </button>
+              {permissions.canEdit && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowMarginModal(true)}
+                    disabled={pendingAction !== null}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 transition shadow-sm"
+                  >
+                    <Sliders className="h-3.5 w-3.5 text-zinc-500" />
+                    Atur Margin Owner
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveDraft}
+                    disabled={pendingAction !== null}
+                    aria-busy={pendingAction === "save-draft"}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-900 hover:bg-zinc-50 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-70"
+                  >
+                    {pendingAction === "save-draft" ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Menyimpan...
+                      </>
+                    ) : (
+                      <>
+                        <Save className="h-3.5 w-3.5 text-zinc-700" />
+                        Simpan Draft
+                      </>
+                    )}
+                  </button>
+                  {rab?.status !== "SUBMITTED" && (rab?.items?.length || 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleSubmitForApproval}
+                      disabled={pendingAction !== null}
+                      aria-busy={pendingAction === "submit-rab"}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-950 px-3.5 py-2 text-xs font-semibold text-white hover:bg-black transition shadow-sm disabled:cursor-not-allowed disabled:opacity-70"
+                    >
+                      {pendingAction === "submit-rab" ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Menyimpan...
+                        </>
+                      ) : (
+                        <>
+                          <Send className="h-3.5 w-3.5" />
+                          Simpan &amp; Siap Approve
+                        </>
+                      )}
+                    </button>
+                  )}
+                </>
+              )}
+              {permissions.canApprove && (
+                <button
+                  type="button"
+                  onClick={handleApprove}
+                  disabled={pendingAction !== null || (rab?.items?.length || 0) === 0}
+                  aria-busy={pendingAction === "approve"}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {pendingAction === "approve" ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Menyetujui...
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-4 w-4" />
+                      Approve &amp; Kunci RAB
+                    </>
+                  )}
+                </button>
+              )}
             </>
           ) : (
             <button
@@ -1002,6 +1098,26 @@ export default function RabDetailWorksheetPage() {
         <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-800">
           <span>{successMsg}</span>
           <button onClick={() => setSuccessMsg(null)}><X className="h-4 w-4" /></button>
+        </div>
+      )}
+
+      {rab && !rab.is_locked && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs ${
+            rab.status === "SUBMITTED"
+              ? "border-sky-200 bg-sky-50/70 text-sky-900"
+              : "border-zinc-200 bg-zinc-50/80 text-zinc-700"
+          }`}
+        >
+          {rab.status === "SUBMITTED" ? (
+            <span>
+              <strong>Siap Approve:</strong> RAB sudah disimpan sebagai versi siap approve. Anda masih dapat mengedit item atau menekan <strong>Simpan Draft</strong> jika ingin merevisi sebelum <strong>Approve &amp; Kunci RAB</strong>.
+            </span>
+          ) : (
+            <span>
+              <strong>Mode Draft:</strong> RAB belum dikunci dan masih dapat diedit atau dilanjutkan kapan saja. Tekan <strong>Simpan Draft</strong> untuk menyimpan sementara, atau <strong>Simpan &amp; Siap Approve</strong> jika sudah selesai.
+            </span>
+          )}
         </div>
       )}
 
@@ -1105,6 +1221,7 @@ export default function RabDetailWorksheetPage() {
                     <tr>
                       <th className="px-4 py-2.5 w-10 text-center">#</th>
                       <th className="px-4 py-2.5">Uraian Pekerjaan & Analisis AHSP</th>
+                      <th className="px-4 py-2.5">Keterangan</th>
                       <th className="px-4 py-2.5 text-right">Volume</th>
                       <th className="px-4 py-2.5">Satuan</th>
                       <th className="px-4 py-2.5 text-right font-medium text-zinc-700">HPP Satuan</th>
@@ -1137,6 +1254,13 @@ export default function RabDetailWorksheetPage() {
                               <div className="text-[10px] font-mono text-zinc-400">
                                 {item.item_code || "-"} {item.sub_division ? `• ${item.sub_division}` : ""}
                               </div>
+                            </td>
+                            <td className="px-4 py-3 text-zinc-600 max-w-xs">
+                              {item.notes?.trim() ? (
+                                <span className="whitespace-pre-wrap">{item.notes}</span>
+                              ) : (
+                                <span className="text-zinc-300">-</span>
+                              )}
                             </td>
                             <td className="px-4 py-3 text-right font-semibold text-zinc-900">{item.volume}</td>
                             <td className="px-4 py-3 text-zinc-600">{item.unit}</td>
@@ -1179,7 +1303,7 @@ export default function RabDetailWorksheetPage() {
                           {/* Expanded AHSP Component Breakdown */}
                           {isExpanded && item.components && (
                             <tr className="bg-zinc-50/90 text-[11px]">
-                              <td colSpan={9} className="px-8 py-3">
+                              <td colSpan={rab?.is_locked ? 9 : 10} className="px-8 py-3">
                                 <div className="space-y-1.5">
                                   <div className="font-bold text-zinc-700">Rincian Komponen Koefisien AHSP:</div>
                                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
@@ -1350,6 +1474,17 @@ export default function RabDetailWorksheetPage() {
                 </div>
               </div>
 
+              <div>
+                <label className="text-xs font-semibold text-zinc-700">Keterangan (Opsional)</label>
+                <input
+                  type="text"
+                  placeholder="Contoh: Kode keramik Roman G44021 / kode warna cat Dulux"
+                  value={ahspPickForm.notes}
+                  onChange={(e) => setAhspPickForm({ ...ahspPickForm, notes: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                />
+              </div>
+
               <div className="rounded-xl bg-zinc-50 border border-zinc-200 p-3 text-xs text-zinc-600">
                 Sistem otomatis memecah kebutuhan material, upah tukang, dan koefisien standar ke lembar RAB.
               </div>
@@ -1399,15 +1534,27 @@ export default function RabDetailWorksheetPage() {
             </div>
 
             <form onSubmit={handleAddCustomItem} className="mt-4 space-y-4">
-              <div>
-                <label className="text-xs font-semibold text-zinc-700">Divisi</label>
-                <input
-                  type="text"
-                  value={customItemForm.division}
-                  onChange={(e) => setCustomItemForm({ ...customItemForm, division: e.target.value })}
-                  className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
-                  required
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700">Divisi</label>
+                  <input
+                    type="text"
+                    value={customItemForm.division}
+                    onChange={(e) => setCustomItemForm({ ...customItemForm, division: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700">Sub-Divisi / Zona (Opsional)</label>
+                  <input
+                    type="text"
+                    placeholder="Contoh: Lantai 1"
+                    value={customItemForm.sub_division}
+                    onChange={(e) => setCustomItemForm({ ...customItemForm, sub_division: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
+                  />
+                </div>
               </div>
 
               <div>
@@ -1419,6 +1566,17 @@ export default function RabDetailWorksheetPage() {
                   onChange={(e) => setCustomItemForm({ ...customItemForm, item_name: e.target.value })}
                   className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
                   required
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-zinc-700">Keterangan (Opsional)</label>
+                <input
+                  type="text"
+                  placeholder="Contoh: Kode keramik Roman G44021 / kode warna cat Dulux"
+                  value={customItemForm.notes}
+                  onChange={(e) => setCustomItemForm({ ...customItemForm, notes: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
                 />
               </div>
 
@@ -1673,6 +1831,17 @@ export default function RabDetailWorksheetPage() {
                   onChange={(e) => setEditItemForm({ ...editItemForm, item_name: e.target.value })}
                   className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
                   required
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-zinc-700">Keterangan (Opsional)</label>
+                <input
+                  type="text"
+                  placeholder="Contoh: Kode keramik Roman G44021 / kode warna cat Dulux"
+                  value={editItemForm.notes}
+                  onChange={(e) => setEditItemForm({ ...editItemForm, notes: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400"
                 />
               </div>
 

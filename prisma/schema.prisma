@@ -1297,6 +1297,7 @@ model RabItem {
   sub_division        String?
   item_code           String?
   item_name           String
+  notes               String?
   unit                String
   volume              Decimal  @db.Decimal(15, 4) @default(1)
   material_unit_cost  Decimal  @db.Decimal(15, 2) @default(0)

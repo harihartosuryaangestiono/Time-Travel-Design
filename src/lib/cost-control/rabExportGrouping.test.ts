@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractDivisionOrder,
   extractDivisionRoman,
+  fromRomanNumeral,
+  groupAndSortRabDivisions,
   groupDivisionItemsBySubDivision,
+  sortDivisionGroups,
   toRomanNumeral,
 } from "./rabExportGrouping";
 
@@ -43,5 +47,34 @@ describe("RAB export sub-division grouping", () => {
     expect(subGroups).toHaveLength(1);
     expect(subGroups[0].heading).toBeNull();
     expect(subGroups[0].items).toHaveLength(2);
+  });
+
+  it("sorts Roman-numbered divisions in ascending order (I, II, III, IV...) regardless of insertion order", () => {
+    expect(fromRomanNumeral("IV")).toBe(4);
+    expect(extractDivisionOrder("II. PEKERJAAN LANTAI 1")).toBe(2);
+    expect(extractDivisionOrder("I. PEKERJAAN PERSIAPAN DAN BONGKARAN")).toBe(1);
+    expect(extractDivisionOrder("III. PEKERJAAN LANTAI 2")).toBe(3);
+
+    const sorted = groupAndSortRabDivisions([
+      { division: "III. PEKERJAAN LANTAI 2", total_hpp: 300, total_price: 360 },
+      { division: "II. PEKERJAAN LANTAI 1", total_hpp: 200, total_price: 240 },
+      { division: "Pekerjaan Tambahan", total_hpp: 50, total_price: 60 },
+      { division: "I. PEKERJAAN PERSIAPAN DAN BONGKARAN", total_hpp: 100, total_price: 120 },
+    ]);
+
+    expect(sorted.map((g) => g.division)).toEqual([
+      "I. PEKERJAAN PERSIAPAN DAN BONGKARAN",
+      "II. PEKERJAAN LANTAI 1",
+      "III. PEKERJAAN LANTAI 2",
+      "Pekerjaan Tambahan",
+    ]);
+
+    expect(
+      sortDivisionGroups([
+        { division: "IV. ATAP" },
+        { division: "II. LANTAI 1" },
+        { division: "I. PERSIAPAN" },
+      ]).map((g) => g.division),
+    ).toEqual(["I. PERSIAPAN", "II. LANTAI 1", "IV. ATAP"]);
   });
 });

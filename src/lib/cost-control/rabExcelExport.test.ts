@@ -219,6 +219,7 @@ describe("RAB Excel export", () => {
             {
               sub_division: "Lantai 1",
               item_name: "Pembongkaran Dinding Partisi Gypsum",
+              notes: "Kode warna cat: Dulux 40YY",
               unit: "m2",
               volume: 90.75,
               unit_hpp: 30_000,
@@ -269,6 +270,7 @@ describe("RAB Excel export", () => {
     expect(sub2Index).toBeGreaterThan(sub1Index);
     expect(sub3Index).toBeGreaterThan(sub2Index);
     expect(values[sub1Index + 1][0]).toBe(1);
+    expect(values[sub1Index + 1][1]).toContain("Ket: Kode warna cat: Dulux 40YY");
     expect(values[sub1Index + 2][0]).toBe(2);
     expect(values[sub2Index + 1][0]).toBe(3);
     expect(values[sub3Index + 1][0]).toBe(4);

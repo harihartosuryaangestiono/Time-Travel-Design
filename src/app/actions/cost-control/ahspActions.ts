@@ -294,7 +294,12 @@ export async function createMasterAhsp(input: {
 
     const { error: compErr } = await supabase.from("master_ahsp_components").insert(compRows);
     if (compErr) {
-      console.error("Gagal menambahkan komponen AHSP:", compErr);
+      await supabase
+        .from("master_ahsp")
+        .delete()
+        .eq("id", ahsp.id)
+        .eq("organization_id", user.organizationId);
+      throw new Error(`Gagal menambahkan komponen AHSP: ${compErr.message}`);
     }
   }
 
@@ -353,8 +358,23 @@ export async function updateMasterAhsp(
 
   // Update components if provided
   if (input.components !== undefined) {
-    // Delete existing components
-    await supabase.from("master_ahsp_components").delete().eq("ahsp_id", id);
+    const { data: existingComponents, error: existingCompErr } = await supabase
+      .from("master_ahsp_components")
+      .select("component_type, material_id, labor_rate_id, name, coefficient, unit, unit_price, subtotal")
+      .eq("ahsp_id", id);
+
+    if (existingCompErr) {
+      throw new Error(`Gagal memuat komponen AHSP sebelumnya: ${existingCompErr.message}`);
+    }
+
+    const { error: delCompErr } = await supabase
+      .from("master_ahsp_components")
+      .delete()
+      .eq("ahsp_id", id);
+
+    if (delCompErr) {
+      throw new Error(`Gagal memperbarui komponen AHSP: ${delCompErr.message}`);
+    }
 
     if (input.components.length > 0) {
       const compRows = input.components.map((c) => {
@@ -375,7 +395,12 @@ export async function updateMasterAhsp(
 
       const { error: compErr } = await supabase.from("master_ahsp_components").insert(compRows);
       if (compErr) {
-        console.error("Gagal memperbarui rincian komponen AHSP:", compErr);
+        if (existingComponents && existingComponents.length > 0) {
+          await supabase.from("master_ahsp_components").insert(
+            existingComponents.map((c) => ({ ahsp_id: id, ...c })),
+          );
+        }
+        throw new Error(`Gagal memperbarui rincian komponen AHSP: ${compErr.message}`);
       }
     }
   }

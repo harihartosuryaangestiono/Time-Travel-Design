@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildRapTakeoff, formatRapQuantity } from "./rapTakeoff";
+import {
+  buildRapTakeoff,
+  formatRapQuantity,
+  normalizeAhspMatchText,
+  normalizeAhspUnit,
+} from "./rapTakeoff";
 
 describe("RAP AHSP material takeoff calculation", () => {
   it("multiplies AHSP coefficients by RAB volume and aggregates shared materials across items", () => {
@@ -171,5 +176,59 @@ describe("RAP AHSP material takeoff calculation", () => {
     expect(result.materialTakeoff[0]?.total_cost).toBe(78_750);
     expect(formatRapQuantity(1.05)).toBe("1,05");
     expect(formatRapQuantity(1)).toBe("1");
+  });
+
+  it("resolves components by rap_item.id even when rab_item_id is null after RAB deletion", () => {
+    const result = buildRapTakeoff({
+      wastePercent: 0,
+      items: [
+        {
+          id: "rap-item-orphan",
+          rap_id: "rap-1",
+          rab_item_id: null,
+          division: "III. PEKERJAAN ARSITEKTUR",
+          item_name: "Keramik 40x40 cm Grade A",
+          unit: "m²",
+          volume: 12,
+          target_material_cost: 1_500_000,
+          target_labor_cost: 660_000,
+          target_equipment_cost: 0,
+          target_unit_price: 180_000,
+          total_budget: 2_160_000,
+          sort_order: 1,
+        },
+      ],
+      componentsByRapItemId: {
+        "rap-item-orphan": [
+          {
+            id: "c1",
+            component_type: "MATERIAL",
+            name: "Keramik Ex. Roman 40x40",
+            coefficient: 1,
+            unit: "dus",
+            unit_price: 125_000,
+          },
+          {
+            id: "c2",
+            component_type: "MATERIAL",
+            name: "Semen Portland",
+            coefficient: 0.2,
+            unit: "sak",
+            unit_price: 70_000,
+          },
+        ],
+      },
+    });
+
+    expect(result.materialTakeoff).toHaveLength(2);
+    expect(result.materialTakeoff.find((m) => m.unit === "dus")?.total_planned_qty).toBe(12);
+    expect(result.materialTakeoff.find((m) => m.unit === "sak")?.total_planned_qty).toBe(2.4);
+  });
+
+  it("normalizes AHSP item names and unit aliases cleanly", () => {
+    expect(normalizeAhspMatchText("  Dinding   Bata  Ringan ")).toBe("dinding bata ringan");
+    expect(normalizeAhspUnit("m²")).toBe("m2");
+    expect(normalizeAhspUnit("btg")).toBe("batang");
+    expect(normalizeAhspUnit("lbr")).toBe("lembar");
   });
 });
