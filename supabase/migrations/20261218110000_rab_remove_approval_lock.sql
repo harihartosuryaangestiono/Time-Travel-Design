@@ -131,6 +131,31 @@ CREATE POLICY "Authorized members manage rab_item_components"
     )
   );
 
+DROP POLICY IF EXISTS "Authorized members create rap_projects" ON public.rap_projects;
+
+CREATE POLICY "Authorized members create rap_projects"
+  ON public.rap_projects FOR INSERT
+  WITH CHECK (
+    organization_id = get_user_organization_id()
+    AND get_user_role() IN ('OWNER', 'FINANCE', 'PROJECT_MANAGER')
+    AND EXISTS (
+      SELECT 1
+      FROM public.projects project
+      WHERE project.id = rap_projects.project_id
+        AND project.organization_id = get_user_organization_id()
+    )
+    AND (
+      rap_projects.rab_id IS NULL
+      OR EXISTS (
+        SELECT 1
+        FROM public.rab_projects rab
+        WHERE rab.id = rap_projects.rab_id
+          AND rab.organization_id = get_user_organization_id()
+          AND rab.project_id = rap_projects.project_id
+      )
+    )
+  );
+
 CREATE OR REPLACE FUNCTION public.create_rab_revision(p_rab_id text)
 RETURNS text
 LANGUAGE plpgsql
