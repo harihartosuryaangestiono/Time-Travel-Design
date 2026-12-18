@@ -446,7 +446,10 @@ export async function syncRapMaterialsToProjectPlan(
   return { syncedCount, unmatchedNames };
 }
 
-export async function createRapFromRab(rabId: string, options?: { targetSavingsPercent?: number }) {
+export async function createRapFromRab(
+  rabId: string,
+  options?: { targetSavingsPercent?: number },
+): Promise<{ success: true; rap: RapProjectItem } | { success: false; message: string }> {
   const user = await requireAuthUser();
   assertRapEditor(user.role);
   const supabase = await createClient();
@@ -471,7 +474,12 @@ export async function createRapFromRab(rabId: string, options?: { targetSavingsP
     p_rap_number: rapNumber,
     p_target_savings_percent: savingsPct,
   });
-  if (error) throw new Error(`Gagal membuat RAP dari RAB: ${error.message}`);
+  if (error) {
+    const message = /approved and locked/i.test(error.message)
+      ? "Database belum menerapkan migrasi pembukaan RAB. Jalankan migrasi terbaru dengan `supabase db push`, lalu coba lagi."
+      : `Gagal membuat RAP dari RAB: ${error.message}`;
+    return { success: false, message };
+  }
   const rap = data as RapProjectItem | null;
   if (!rap?.id) throw new Error("Pembuatan RAP tidak menghasilkan dokumen.");
 
@@ -483,7 +491,7 @@ export async function createRapFromRab(rabId: string, options?: { targetSavingsP
   });
 
   revalidatePath("/cost-control/rap");
-  return rap;
+  return { success: true, rap };
 }
 
 export async function updateRapItem(

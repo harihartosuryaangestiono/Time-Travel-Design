@@ -120,9 +120,10 @@ export default function RapListPage() {
       const createdRap = await createRapFromRab(deriveForm.rab_id, {
         targetSavingsPercent: Number(deriveForm.targetSavingsPercent),
       });
+      if (!createdRap.success) throw new Error(createdRap.message);
       setSuccessMsg("RAP pelaksanaan berhasil diturunkan dari RAB.");
       setShowDeriveModal(false);
-      router.push(`/cost-control/rap/${createdRap.id}`);
+      router.push(`/cost-control/rap/${createdRap.rap.id}`);
     } catch (err: any) {
       setError(err?.message || "Gagal menurunkan RAP.");
     } finally {

@@ -19,6 +19,7 @@ ALTER TABLE public.rab_projects
   ADD CONSTRAINT rab_projects_unlocked_check CHECK (is_locked = false);
 
 DROP POLICY IF EXISTS "Authorized members update editable rab_projects" ON public.rab_projects;
+DROP POLICY IF EXISTS "Authorized members update rab_projects" ON public.rab_projects;
 DROP POLICY IF EXISTS "Owners and project managers delete editable rab_projects" ON public.rab_projects;
 DROP POLICY IF EXISTS "Owners and project managers delete rab_projects" ON public.rab_projects;
 
@@ -48,7 +49,9 @@ CREATE POLICY "Owners and project managers delete rab_projects"
 
 DROP POLICY IF EXISTS "Authorized members create rab_items" ON public.rab_items;
 DROP POLICY IF EXISTS "Authorized members update editable rab_items" ON public.rab_items;
+DROP POLICY IF EXISTS "Authorized members update rab_items" ON public.rab_items;
 DROP POLICY IF EXISTS "Authorized members delete editable rab_items" ON public.rab_items;
+DROP POLICY IF EXISTS "Authorized members delete rab_items" ON public.rab_items;
 
 CREATE POLICY "Authorized members create rab_items"
   ON public.rab_items FOR INSERT
@@ -100,6 +103,7 @@ CREATE POLICY "Authorized members delete rab_items"
   );
 
 DROP POLICY IF EXISTS "Authorized members manage editable rab_item_components" ON public.rab_item_components;
+DROP POLICY IF EXISTS "Authorized members manage rab_item_components" ON public.rab_item_components;
 DROP POLICY IF EXISTS "Org staff manage rab_item_components" ON public.rab_item_components;
 
 CREATE POLICY "Authorized members manage rab_item_components"

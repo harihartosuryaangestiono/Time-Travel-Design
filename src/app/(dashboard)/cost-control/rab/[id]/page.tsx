@@ -455,7 +455,8 @@ export default function RabDetailWorksheetPage() {
       setPendingAction("derive-rap");
       setError(null);
       const rap = await createRapFromRab(rabId, { targetSavingsPercent: 5 });
-      router.push(`/cost-control/rap/${rap.id}`);
+      if (!rap.success) throw new Error(rap.message);
+      router.push(`/cost-control/rap/${rap.rap.id}`);
     } catch (err: any) {
       setError(err?.message || "Gagal menurunkan RAB ke RAP.");
       setPendingAction(null);
