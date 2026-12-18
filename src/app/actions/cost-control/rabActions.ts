@@ -54,8 +54,7 @@ export interface RabProjectItem {
   project_location?: string | null;
   date: string;
   version: number;
-  status: "DRAFT" | "SUBMITTED" | "APPROVED" | "REVISED" | "REJECTED";
-  is_locked: boolean;
+  status: "DRAFT";
   profit_type: "MARKUP" | "GROSS_MARGIN";
   profit_percentage: number;
   overhead_percentage: number;
@@ -134,16 +133,13 @@ async function ensureRabEditable(rabId: string, organizationId: string) {
   const supabase = await createClient();
   const { data: rab, error } = await supabase
     .from("rab_projects")
-    .select("id, status, is_locked")
+    .select("id")
     .eq("id", rabId)
     .eq("organization_id", organizationId)
     .maybeSingle();
 
   if (error) throw new Error(`Gagal memvalidasi RAB: ${error.message}`);
   if (!rab) throw new Error("RAB tidak ditemukan.");
-  if (rab.is_locked || rab.status === "APPROVED") {
-    throw new Error("RAB yang telah disetujui dan dikunci tidak dapat diubah.");
-  }
 }
 
 // ----------------------------------------------------
@@ -236,7 +232,6 @@ export async function getRabManagementPermissions() {
   return {
     canEdit: RAB_EDIT_ROLES.includes(user.role),
     canDelete: ["OWNER", "PROJECT_MANAGER"].includes(user.role),
-    canApprove: ["OWNER", "PROJECT_MANAGER"].includes(user.role),
   };
 }
 
@@ -946,88 +941,6 @@ export async function saveRabDraft(rabId: string) {
 
   await logAudit(user, {
     action: "SAVE_RAB_DRAFT",
-    entityType: "rab_projects",
-    entityId: rabId,
-  });
-
-  revalidatePath(`/cost-control/rab/${rabId}`);
-  revalidatePath("/cost-control/rab");
-  return data;
-}
-
-export async function submitRabForApproval(rabId: string) {
-  const user = await requireAuthUser();
-  assertCanEditRab(user.role);
-  const supabase = await createClient();
-  await ensureRabEditable(rabId, user.organizationId);
-
-  const { count, error: itemsError } = await supabase
-    .from("rab_items")
-    .select("id", { count: "exact", head: true })
-    .eq("rab_id", rabId)
-    .eq("organization_id", user.organizationId);
-  if (itemsError) throw new Error(`Gagal memvalidasi item RAB: ${itemsError.message}`);
-  if (!count) throw new Error("RAB harus memiliki minimal satu item sebelum ditandai siap approve.");
-
-  await recalculateRab(rabId);
-
-  const { data, error } = await supabase
-    .from("rab_projects")
-    .update({
-      status: "SUBMITTED",
-      is_locked: false,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", rabId)
-    .eq("organization_id", user.organizationId)
-    .select()
-    .single();
-
-  if (error) throw new Error(`Gagal menyimpan RAB siap approve: ${error.message}`);
-
-  await logAudit(user, {
-    action: "SUBMIT_RAB_PROJECT",
-    entityType: "rab_projects",
-    entityId: rabId,
-  });
-
-  revalidatePath(`/cost-control/rab/${rabId}`);
-  revalidatePath("/cost-control/rab");
-  return data;
-}
-
-export async function approveRabProject(rabId: string) {
-  const user = await requireAuthUser();
-  if (!["OWNER", "PROJECT_MANAGER"].includes(user.role)) {
-    throw new Error("Hanya Owner atau Project Manager yang berwenang menyetujui RAB.");
-  }
-  const supabase = await createClient();
-  const { count, error: itemsError } = await supabase
-    .from("rab_items")
-    .select("id", { count: "exact", head: true })
-    .eq("rab_id", rabId)
-    .eq("organization_id", user.organizationId);
-  if (itemsError) throw new Error(`Gagal memvalidasi item RAB: ${itemsError.message}`);
-  if (!count) throw new Error("RAB harus memiliki minimal satu item sebelum disetujui.");
-
-  const { data, error } = await supabase
-    .from("rab_projects")
-    .update({
-      status: "APPROVED",
-      is_locked: true,
-      approved_by: user.profileId || user.id,
-      approved_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", rabId)
-    .eq("organization_id", user.organizationId)
-    .select()
-    .single();
-
-  if (error) throw new Error(`Gagal menyetujui RAB: ${error.message}`);
-
-  await logAudit(user, {
-    action: "APPROVE_RAB_PROJECT",
     entityType: "rab_projects",
     entityId: rabId,
   });

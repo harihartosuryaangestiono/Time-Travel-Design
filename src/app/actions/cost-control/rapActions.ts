@@ -455,28 +455,15 @@ export async function createRapFromRab(rabId: string, options?: { targetSavingsP
     throw new Error("Target efisiensi RAP harus berada di antara 0 dan 30 persen.");
   }
 
-  // Ensure RAB exists and is approved/locked so RPC succeeds
+  // The RAP RPC snapshots the source RAB items and components.
   const { data: rab, error: rabErr } = await supabase
     .from("rab_projects")
-    .select("id, status, is_locked, title")
+    .select("id")
     .eq("id", rabId)
     .eq("organization_id", user.organizationId)
     .single();
 
   if (rabErr || !rab) throw new Error("RAB tidak ditemukan di organisasi ini.");
-
-  if (rab.status !== "APPROVED" || !rab.is_locked) {
-    await supabase
-      .from("rab_projects")
-      .update({
-        status: "APPROVED",
-        is_locked: true,
-        approved_by: user.profileId,
-        approved_at: new Date().toISOString(),
-      })
-      .eq("id", rabId)
-      .eq("organization_id", user.organizationId);
-  }
 
   const rapNumber = `RAP-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   const { data, error } = await supabase.rpc("create_rap_from_rab", {

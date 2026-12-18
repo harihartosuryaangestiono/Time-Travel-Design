@@ -891,10 +891,6 @@ enum StockMovementType {
 
 enum RabStatus {
   DRAFT
-  SUBMITTED
-  APPROVED
-  REVISED
-  REJECTED
 }
 
 enum ProfitCalculationType {

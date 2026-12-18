@@ -8,7 +8,6 @@ import {
   ArrowLeft,
   Plus,
   RefreshCw,
-  Lock,
   CheckCircle2,
   AlertTriangle,
   Download,
@@ -23,7 +22,6 @@ import {
   FileSpreadsheet,
   FileText,
   Save,
-  Send,
   X,
   Loader2,
 } from "lucide-react";
@@ -37,8 +35,6 @@ import {
   deleteRabItem,
   recalculateRab,
   saveRabDraft,
-  submitRabForApproval,
-  approveRabProject,
   createNewRabVersion,
   getRabOrganizationProfile,
   RabProjectItem,
@@ -107,12 +103,12 @@ export default function RabDetailWorksheetPage() {
   const [rab, setRab] = useState<RabProjectItem | null>(null);
   const [ahspCatalog, setAhspCatalog] = useState<MasterAhspItem[]>([]);
   const [organizationProfile, setOrganizationProfile] = useState<RabOrganizationProfile | null>(null);
-  const [permissions, setPermissions] = useState({ canEdit: false, canDelete: false, canApprove: false });
+  const [permissions, setPermissions] = useState({ canEdit: false, canDelete: false });
   const [printLogoSrc, setPrintLogoSrc] = useState<string>(RAB_BRAND_LOGO_PATH);
   const [isLoading, setIsLoading] = useState(true);
   const [isExportingExcel, setIsExportingExcel] = useState(false);
   const [pendingAction, setPendingAction] = useState<
-    "add-ahsp" | "add-custom" | "edit-item" | "delete-item" | "save-margin" | "save-draft" | "submit-rab" | "approve" | "revision" | "derive-rap" | null
+    "add-ahsp" | "add-custom" | "edit-item" | "delete-item" | "save-margin" | "save-draft" | "revision" | "derive-rap" | null
   >(null);
   const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
   const [editingItem, setEditingItem] = useState<RabWorkItem | null>(null);
@@ -347,10 +343,6 @@ export default function RabDetailWorksheetPage() {
   };
 
   const openEditItemModal = (item: RabWorkItem) => {
-    if (rab?.is_locked) {
-      alert("RAB yang telah disetujui (terkunci) tidak dapat diubah.");
-      return;
-    }
     setEditingItem(item);
     setEditItemForm({
       division: item.division,
@@ -398,10 +390,6 @@ export default function RabDetailWorksheetPage() {
   };
 
   const handleDeleteItem = async (itemId: string) => {
-    if (rab?.is_locked) {
-      alert("RAB yang telah disetujui (terkunci) tidak dapat diubah.");
-      return;
-    }
     if (!confirm("Hapus item pekerjaan ini dari RAB?")) return;
     try {
       setPendingAction("delete-item");
@@ -448,37 +436,8 @@ export default function RabDetailWorksheetPage() {
     }
   };
 
-  const handleSubmitForApproval = async () => {
-    try {
-      setPendingAction("submit-rab");
-      setError(null);
-      await submitRabForApproval(rabId);
-      await fetchData();
-      setSuccessMsg("RAB selesai disimpan dan ditandai Siap Approve. Dokumen masih dapat diedit sebelum disetujui & dikunci.");
-    } catch (err: any) {
-      setError(err?.message || "Gagal menyimpan status siap approve RAB.");
-    } finally {
-      setPendingAction(null);
-    }
-  };
-
-  const handleApprove = async () => {
-    if (!confirm("Setujui dan kunci RAB ini? Setelah disetujui, harga akan dibekukan sebagai acuan kontrak klien dan RAP.")) return;
-    try {
-      setPendingAction("approve");
-      setError(null);
-      await approveRabProject(rabId);
-      setSuccessMsg("RAB berhasil disetujui dan versi telah terkunci aman.");
-      await fetchData();
-    } catch (err: any) {
-      setError(err?.message || "Gagal menyetujui RAB.");
-    } finally {
-      setPendingAction(null);
-    }
-  };
-
   const handleCreateRevision = async () => {
-    if (!confirm("Buat alternatif versi baru yang bisa diedit? RAB approved ini akan tetap tersimpan tanpa perubahan.")) return;
+    if (!confirm("Buat alternatif versi baru dari RAB ini? Versi saat ini tetap tersimpan.")) return;
     try {
       setPendingAction("revision");
       setError(null);
@@ -491,10 +450,7 @@ export default function RabDetailWorksheetPage() {
   };
 
   const handleDeriveToRap = async () => {
-    const confirmMsg = rab?.is_locked
-      ? "Turunkan RAB ini menjadi lembar kerja RAP (termasuk tarikan kebutuhan material AHSP)?"
-      : "Untuk menurunkan ke RAP, RAB ini akan otomatis disetujui & dikunci terlebih dahulu. Lanjutkan?";
-    if (!confirm(confirmMsg)) return;
+    if (!confirm("Turunkan RAB ini menjadi lembar kerja RAP? RAP menyimpan snapshot item dan rincian AHSP.")) return;
     try {
       setPendingAction("derive-rap");
       setError(null);
@@ -916,22 +872,7 @@ export default function RabDetailWorksheetPage() {
           <div>
             <div className="flex items-center gap-2">
               <span className="text-xs font-mono font-bold text-zinc-500">{rab?.rab_number}</span>
-              <Badge
-                variant={
-                  rab?.status === "APPROVED"
-                    ? "success"
-                    : rab?.status === "SUBMITTED"
-                    ? "info"
-                    : "neutral"
-                }
-              >
-                {rab?.status === "SUBMITTED" ? "SIAP APPROVE" : rab?.status}
-              </Badge>
-              {rab?.is_locked && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-500">
-                  <Lock className="h-3 w-3" /> Terkunci (V{rab.version})
-                </span>
-              )}
+              <Badge variant="neutral">DRAFT</Badge>
             </div>
             <h1 className="mt-1 text-xl font-bold tracking-tight text-zinc-950 sm:text-2xl">
               {rab?.title}
@@ -987,84 +928,36 @@ export default function RabDetailWorksheetPage() {
             </button>
           )}
 
-          {!rab?.is_locked ? (
+          {permissions.canEdit && (
             <>
-              {permissions.canEdit && (
+            <button
+              type="button"
+              onClick={() => setShowMarginModal(true)}
+              disabled={pendingAction !== null}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 transition shadow-sm"
+            >
+              <Sliders className="h-3.5 w-3.5 text-zinc-500" />
+              Atur Margin Owner
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveDraft}
+              disabled={pendingAction !== null}
+              aria-busy={pendingAction === "save-draft"}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-900 hover:bg-zinc-50 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-70"
+            >
+              {pendingAction === "save-draft" ? (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => setShowMarginModal(true)}
-                    disabled={pendingAction !== null}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 transition shadow-sm"
-                  >
-                    <Sliders className="h-3.5 w-3.5 text-zinc-500" />
-                    Atur Margin Owner
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveDraft}
-                    disabled={pendingAction !== null}
-                    aria-busy={pendingAction === "save-draft"}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-900 hover:bg-zinc-50 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-70"
-                  >
-                    {pendingAction === "save-draft" ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        Menyimpan...
-                      </>
-                    ) : (
-                      <>
-                        <Save className="h-3.5 w-3.5 text-zinc-700" />
-                        Simpan Draft
-                      </>
-                    )}
-                  </button>
-                  {rab?.status !== "SUBMITTED" && (rab?.items?.length || 0) > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleSubmitForApproval}
-                      disabled={pendingAction !== null}
-                      aria-busy={pendingAction === "submit-rab"}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-950 px-3.5 py-2 text-xs font-semibold text-white hover:bg-black transition shadow-sm disabled:cursor-not-allowed disabled:opacity-70"
-                    >
-                      {pendingAction === "submit-rab" ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          Menyimpan...
-                        </>
-                      ) : (
-                        <>
-                          <Send className="h-3.5 w-3.5" />
-                          Simpan &amp; Siap Approve
-                        </>
-                      )}
-                    </button>
-                  )}
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Menyimpan...
+                </>
+              ) : (
+                <>
+                  <Save className="h-3.5 w-3.5 text-zinc-700" />
+                  Simpan RAB
                 </>
               )}
-              {permissions.canApprove && (
-                <button
-                  type="button"
-                  onClick={handleApprove}
-                  disabled={pendingAction !== null || (rab?.items?.length || 0) === 0}
-                  aria-busy={pendingAction === "approve"}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {pendingAction === "approve" ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Menyetujui...
-                    </>
-                  ) : (
-                    <>
-                      <CheckCircle2 className="h-4 w-4" />
-                      Approve &amp; Kunci RAB
-                    </>
-                  )}
-                </button>
-              )}
-            </>
-          ) : (
+            </button>
             <button
               onClick={handleCreateRevision}
               disabled={pendingAction !== null}
@@ -1079,10 +972,11 @@ export default function RabDetailWorksheetPage() {
               ) : (
                 <>
                   <Copy className="h-3.5 w-3.5" />
-                  Buat Revisi (Versi Berikutnya)
+                Buat Alternatif Versi
                 </>
               )}
             </button>
+            </>
           )}
         </div>
       </div>
@@ -1098,26 +992,6 @@ export default function RabDetailWorksheetPage() {
         <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-800">
           <span>{successMsg}</span>
           <button onClick={() => setSuccessMsg(null)}><X className="h-4 w-4" /></button>
-        </div>
-      )}
-
-      {rab && !rab.is_locked && (
-        <div
-          className={`rounded-xl border px-4 py-3 text-xs ${
-            rab.status === "SUBMITTED"
-              ? "border-sky-200 bg-sky-50/70 text-sky-900"
-              : "border-zinc-200 bg-zinc-50/80 text-zinc-700"
-          }`}
-        >
-          {rab.status === "SUBMITTED" ? (
-            <span>
-              <strong>Siap Approve:</strong> RAB sudah disimpan sebagai versi siap approve. Anda masih dapat mengedit item atau menekan <strong>Simpan Draft</strong> jika ingin merevisi sebelum <strong>Approve &amp; Kunci RAB</strong>.
-            </span>
-          ) : (
-            <span>
-              <strong>Mode Draft:</strong> RAB belum dikunci dan masih dapat diedit atau dilanjutkan kapan saja. Tekan <strong>Simpan Draft</strong> untuk menyimpan sementara, atau <strong>Simpan &amp; Siap Approve</strong> jika sudah selesai.
-            </span>
-          )}
         </div>
       )}
 
@@ -1150,7 +1024,7 @@ export default function RabDetailWorksheetPage() {
       </div>
 
       {/* Action Toolbar for Adding Work Items */}
-      {!rab?.is_locked && (
+      {permissions.canEdit && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-200/80 bg-white p-4 shadow-sm">
           <div>
             <h2 className="text-xs font-bold text-zinc-950">Tambah Uraian Pekerjaan ke Worksheet</h2>
@@ -1186,7 +1060,7 @@ export default function RabDetailWorksheetPage() {
             <p className="mt-1 text-xs text-zinc-500">
               Mulai menyusun anggaran dengan menambahkan item pekerjaan dari katalog AHSP.
             </p>
-            {!rab?.is_locked && (
+            {permissions.canEdit && (
               <button
                 onClick={() => setShowAhspPickerModal(true)}
                 disabled={pendingAction !== null}
@@ -1228,7 +1102,7 @@ export default function RabDetailWorksheetPage() {
                       <th className="px-4 py-2.5 text-right font-medium text-zinc-700">Total HPP</th>
                       <th className="px-4 py-2.5 text-right font-bold text-zinc-950">Harga Satuan Jual</th>
                       <th className="px-4 py-2.5 text-right font-bold text-zinc-950">Total Penawaran</th>
-                      {!rab?.is_locked && <th className="px-4 py-2.5 text-center w-20">Aksi</th>}
+                      {permissions.canEdit && <th className="px-4 py-2.5 text-center w-20">Aksi</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-100">
@@ -1268,7 +1142,7 @@ export default function RabDetailWorksheetPage() {
                             <td className="px-4 py-3 text-right font-medium text-zinc-800">{formatCurrency(item.total_hpp)}</td>
                             <td className="px-4 py-3 text-right font-bold text-zinc-950">{formatCurrency(item.unit_price)}</td>
                             <td className="px-4 py-3 text-right font-bold text-emerald-800">{formatCurrency(item.total_price)}</td>
-                            {!rab?.is_locked && (
+                            {permissions.canEdit && (
                               <td className="px-4 py-3 text-center">
                                 <div className="inline-flex items-center justify-center gap-1">
                                   <button
@@ -1303,7 +1177,7 @@ export default function RabDetailWorksheetPage() {
                           {/* Expanded AHSP Component Breakdown */}
                           {isExpanded && item.components && (
                             <tr className="bg-zinc-50/90 text-[11px]">
-                              <td colSpan={rab?.is_locked ? 9 : 10} className="px-8 py-3">
+                              <td colSpan={permissions.canEdit ? 10 : 9} className="px-8 py-3">
                                 <div className="space-y-1.5">
                                   <div className="font-bold text-zinc-700">Rincian Komponen Koefisien AHSP:</div>
                                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">

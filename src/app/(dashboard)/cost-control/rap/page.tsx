@@ -46,7 +46,7 @@ function formatCurrency(amount: number) {
 export default function RapListPage() {
   const router = useRouter();
   const [rapList, setRapList] = useState<RapProjectItem[]>([]);
-  const [approvedRabs, setApprovedRabs] = useState<RabProjectItem[]>([]);
+  const [availableRabs, setAvailableRabs] = useState<RabProjectItem[]>([]);
   const [projects, setProjects] = useState<Array<{ id: string; name: string; code: string }>>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
@@ -78,8 +78,8 @@ export default function RapListPage() {
       ]);
       setRapList(raps);
       setCanDeleteRaps(permissions.canDelete);
-      const validRabs = rabs.filter((r) => r.status === "APPROVED" || r.status === "SUBMITTED" || r.status === "DRAFT");
-      setApprovedRabs(validRabs);
+      const validRabs = rabs;
+      setAvailableRabs(validRabs);
       setProjects((projList || []).map((p: any) => ({ id: p.id, name: p.name, code: p.code })));
 
       if (validRabs.length > 0) {
@@ -331,7 +331,7 @@ export default function RapListPage() {
                   className="mt-1 w-full rounded-xl border border-zinc-200 p-2.5 text-xs text-zinc-900 outline-none focus:border-zinc-400 cursor-pointer"
                   required
                 >
-                  {approvedRabs.map((r) => (
+                  {availableRabs.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.rab_number} • {r.title} ({formatCurrency(r.grand_total)})
                     </option>

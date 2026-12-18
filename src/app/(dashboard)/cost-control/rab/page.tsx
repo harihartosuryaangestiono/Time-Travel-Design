@@ -9,11 +9,9 @@ import {
   RefreshCw,
   FolderKanban,
   FileSpreadsheet,
-  Lock,
   ChevronRight,
   X,
   Search,
-  CheckCircle2,
   Clock,
   ArrowRight,
   TrendingUp,
@@ -141,7 +139,6 @@ export default function RabProjectsListPage() {
   }, [rabList, statusFilter, searchQuery]);
 
   const totalGrandTotal = useMemo(() => rabList.reduce((sum, r) => sum + r.grand_total, 0), [rabList]);
-  const approvedRabsCount = useMemo(() => rabList.filter((r) => r.status === "APPROVED").length, [rabList]);
   const isCreatePending = isCreating || isNavigating;
 
   const handleCreateRab = async (e: React.FormEvent) => {
@@ -201,9 +198,7 @@ export default function RabProjectsListPage() {
   };
 
   const handleDeleteRab = async (rab: RabProjectItem) => {
-    const linkedRapWarning = rab.status === "APPROVED" || rab.is_locked
-      ? " RAP yang menggunakan RAB ini akan tetap ada, tetapi tautan ke RAB dan item sumbernya akan terputus."
-      : "";
+    const linkedRapWarning = " RAP yang menggunakan RAB ini akan tetap ada, tetapi tautan ke RAB dan item sumbernya akan terputus.";
     if (!confirm(`Hapus RAB "${rab.title}"? Semua item dan rincian AHSP di dalam dokumen ini juga akan dihapus.${linkedRapWarning} Tindakan ini tidak dapat dibatalkan.`)) return;
     try {
       setDeletingRabId(rab.id);
@@ -267,15 +262,15 @@ export default function RabProjectsListPage() {
           icon={Calculator}
         />
         <StatCard
-          title="RAB Disetujui (Approved)"
-          value={`${approvedRabsCount} Dokumen`}
-          subtitle="Terkunci & menjadi acuan RAP"
-          icon={Lock}
+          title="RAB Bisa Diedit"
+          value={`${rabList.length} Dokumen`}
+          subtitle="Semua versi dapat diperbarui"
+          icon={FileSpreadsheet}
         />
         <StatCard
-          title="Draft / Siap Approve"
-          value={`${rabList.filter((r) => r.status === "DRAFT" || r.status === "SUBMITTED").length} Dokumen`}
-          subtitle="Masih dapat diedit & dilanjutkan"
+          title="Versi Alternatif"
+          value={`${rabList.filter((rab) => rab.version > 1).length} Versi`}
+          subtitle="Versi lanjutan untuk alternatif penawaran"
           icon={Clock}
         />
         <StatCard
@@ -306,7 +301,7 @@ export default function RabProjectsListPage() {
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
-            {["ALL", "DRAFT", "SUBMITTED", "APPROVED", "REVISED"].map((st) => (
+            {["ALL", "DRAFT"].map((st) => (
               <button
                 key={st}
                 onClick={() => setStatusFilter(st)}
@@ -316,7 +311,7 @@ export default function RabProjectsListPage() {
                     : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
                 }`}
               >
-                {st === "ALL" ? "Semua Status" : st === "SUBMITTED" ? "SIAP APPROVE" : st}
+                {st === "ALL" ? "Semua RAB" : "DRAFT"}
               </button>
             ))}
           </div>
@@ -371,7 +366,6 @@ export default function RabProjectsListPage() {
                   <tr key={rab.id} className="hover:bg-zinc-50/60 transition">
                     <td className="px-4 py-3 font-semibold text-zinc-950">
                       <div className="flex items-center gap-1.5">
-                        {rab.is_locked && <Lock className="h-3 w-3 text-zinc-400" />}
                         <span>{rab.rab_number}</span>
                       </div>
                       <div className="text-[10px] text-zinc-400">Versi {rab.version}</div>
@@ -398,23 +392,11 @@ export default function RabProjectsListPage() {
                       {formatCurrency(rab.grand_total)}
                     </td>
                     <td className="px-4 py-3 text-center">
-                      <Badge
-                        variant={
-                          rab.status === "APPROVED"
-                            ? "success"
-                            : rab.status === "SUBMITTED"
-                            ? "info"
-                            : rab.status === "REVISED"
-                            ? "warning"
-                            : "neutral"
-                        }
-                      >
-                        {rab.status === "SUBMITTED" ? "SIAP APPROVE" : rab.status}
-                      </Badge>
+                      <Badge variant="neutral">DRAFT</Badge>
                     </td>
                     <td className="px-4 py-3 text-center">
                       <div className="flex items-center justify-center gap-1.5">
-                        {canEditRabs && rab.status !== "APPROVED" && !rab.is_locked && (
+                        {canEditRabs && (
                           <button
                             type="button"
                             onClick={() => openEditModal(rab)}
