@@ -17,6 +17,7 @@ import {
   X,
   Loader2,
   FileSpreadsheet,
+  FileText,
   Boxes,
   HardHat,
   ChevronDown,
@@ -48,6 +49,17 @@ function formatCurrency(amount: number) {
   }).format(amount || 0);
 }
 
+function formatDocumentDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("id-ID", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+    timeZone: "Asia/Jakarta",
+  }).format(date);
+}
+
 export default function RapDetailWorksheetPage() {
   const params = useParams();
   const rapId = params.id as string;
@@ -58,6 +70,7 @@ export default function RapDetailWorksheetPage() {
   const [wastePercent, setWastePercent] = useState<number>(0);
   const [materialSearch, setMaterialSearch] = useState("");
   const [isSyncingMaterials, setIsSyncingMaterials] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingItem, setIsSavingItem] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -236,8 +249,402 @@ export default function RapDetailWorksheetPage() {
     setExpandedItems({});
   };
 
+  const handleExportPdf = () => {
+    if (!rap || isExportingPdf) return;
+    const previousTitle = document.title;
+    document.title = `${rap.rap_number}_V${rap.version}`;
+    window.addEventListener(
+      "afterprint",
+      () => {
+        document.title = previousTitle;
+        setIsExportingPdf(false);
+      },
+      { once: true },
+    );
+    setIsExportingPdf(true);
+    window.print();
+  };
+
+  const printableMetadata = [
+    { label: "Nomor RAP", value: rap?.rap_number || "" },
+    { label: "Versi", value: rap ? String(rap.version) : "" },
+    { label: "Tanggal dibuat", value: rap ? formatDocumentDate(rap.created_at) : "" },
+    { label: "Nama Proyek", value: rap?.project?.name || "" },
+    { label: "Kode Proyek", value: rap?.project?.code || "" },
+    { label: "RAB Rujukan", value: rap?.rab?.rab_number || "-" },
+    { label: "Status", value: rap?.status || "DRAFT" },
+  ].filter((item) => item.value.length > 0);
+
   return (
     <div className="space-y-6 pb-20">
+      <style jsx global>{`
+        @page {
+          size: A4 landscape;
+          margin: 12mm 12mm 18mm;
+
+          @bottom-center {
+            content: "Halaman " counter(page) " dari " counter(pages);
+            color: #666666;
+            font-family: Arial, Helvetica, sans-serif;
+            font-size: 8pt;
+          }
+        }
+
+        @media print {
+          body * {
+            visibility: hidden !important;
+          }
+
+          #rap-print-document,
+          #rap-print-document * {
+            visibility: visible !important;
+          }
+
+          #rap-print-document {
+            display: block !important;
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            color: #000000;
+            background: #FFFFFF;
+            font-family: Arial, Helvetica, sans-serif;
+            font-size: 8pt;
+            print-color-adjust: exact;
+            -webkit-print-color-adjust: exact;
+          }
+
+          #rap-print-document .rap-print-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 20px;
+            border-bottom: 1px solid #000000;
+            padding: 2px 6px 10px;
+          }
+
+          #rap-print-document .rap-print-logo {
+            display: block;
+            width: 150px;
+            height: auto;
+            max-height: 76px;
+            object-fit: contain;
+            object-position: left center;
+          }
+
+          #rap-print-document .rap-print-company {
+            color: #666666;
+            font-size: 9pt;
+            font-weight: 700;
+            text-align: right;
+          }
+
+          #rap-print-document .rap-print-title {
+            margin: 18px 0 4px;
+            text-align: center;
+            font-size: 15pt;
+            font-weight: 700;
+          }
+
+          #rap-print-document .rap-print-subtitle {
+            margin: 0 0 12px;
+            text-align: center;
+            font-size: 13pt;
+            font-weight: 700;
+          }
+
+          #rap-print-document .rap-print-meta {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            column-gap: 24px;
+            margin: 0 0 14px;
+            border-top: 1px solid #D9D9D9;
+          }
+
+          #rap-print-document .rap-print-meta-item {
+            display: grid;
+            grid-template-columns: 115px minmax(0, 1fr);
+            gap: 8px;
+            padding: 6px 4px;
+            border-bottom: 1px solid #D9D9D9;
+          }
+
+          #rap-print-document .rap-print-meta-label {
+            color: #666666;
+            font-weight: 700;
+          }
+
+          #rap-print-document .rap-print-section {
+            margin-top: 16px;
+            break-inside: auto;
+            page-break-inside: auto;
+          }
+
+          #rap-print-document h2 {
+            margin: 0 0 7px;
+            padding: 6px 8px;
+            background: #F2F2F2;
+            font-size: 10pt;
+            font-weight: 700;
+            break-after: avoid;
+            page-break-after: avoid;
+          }
+
+          #rap-print-document table {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+          }
+
+          #rap-print-document th,
+          #rap-print-document td {
+            border: 1px solid #D9D9D9;
+            padding: 5px 6px;
+            vertical-align: top;
+          }
+
+          #rap-print-document th {
+            background: #000000;
+            color: #FFFFFF;
+            font-weight: 700;
+            text-align: center;
+            vertical-align: middle;
+          }
+
+          #rap-print-document thead {
+            display: table-header-group;
+          }
+
+          #rap-print-document tr {
+            break-inside: avoid;
+            page-break-inside: avoid;
+          }
+
+          #rap-print-document .rap-print-number {
+            text-align: right;
+            white-space: nowrap;
+          }
+
+          #rap-print-document .rap-print-center {
+            text-align: center;
+          }
+
+          #rap-print-document .rap-print-muted {
+            color: #666666;
+          }
+
+          #rap-print-document .rap-print-total td {
+            background: #F2F2F2;
+            font-weight: 700;
+          }
+
+          #rap-print-document .rap-print-grand-total td {
+            border-top: 2px solid #000000;
+            background: #000000;
+            color: #FFFFFF;
+            font-size: 10pt;
+            font-weight: 700;
+          }
+
+          #rap-print-document .rap-print-signature {
+            display: flex;
+            justify-content: flex-end;
+            margin-top: 26px;
+            break-inside: avoid;
+            page-break-inside: avoid;
+          }
+
+          #rap-print-document .rap-print-signature-box {
+            width: 220px;
+            text-align: center;
+          }
+
+          #rap-print-document .rap-print-signature-space {
+            height: 55px;
+          }
+
+          #rap-print-document .rap-print-signature-name {
+            border-top: 1px solid #000000;
+            padding-top: 6px;
+            font-weight: 700;
+          }
+        }
+      `}</style>
+
+      <div id="rap-print-document" className="hidden">
+        {rap && (
+          <>
+            <header className="rap-print-header">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/images/logo-full-transparent.png"
+                alt="Logo Time Travel Design"
+                loading="eager"
+                decoding="sync"
+                className="rap-print-logo"
+              />
+              <div className="rap-print-company">TIME TRAVEL DESIGN</div>
+            </header>
+
+            <div className="rap-print-title">RENCANA ANGGARAN PELAKSANAAN (RAP)</div>
+            <div className="rap-print-subtitle">{rap.project?.name?.toUpperCase() || rap.title.toUpperCase()}</div>
+            <div className="rap-print-meta">
+              {printableMetadata.map((item) => (
+                <div className="rap-print-meta-item" key={item.label}>
+                  <span className="rap-print-meta-label">{item.label}</span>
+                  <span>{item.value}</span>
+                </div>
+              ))}
+            </div>
+
+            <table>
+              <tbody>
+                <tr>
+                  <td>Total Anggaran RAP</td>
+                  <td className="rap-print-number">{formatCurrency(rap.total_planned_budget)}</td>
+                  <td>Estimasi Belanja Material</td>
+                  <td className="rap-print-number">{formatCurrency(totalCalculatedMaterials)}</td>
+                </tr>
+                <tr>
+                  <td>Estimasi Anggaran Upah</td>
+                  <td className="rap-print-number">{formatCurrency(totalCalculatedLabor)}</td>
+                  <td>Target Penghematan</td>
+                  <td className="rap-print-number">{formatCurrency(rap.target_savings)}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <section className="rap-print-section">
+              <h2>Rincian Pekerjaan dan Biaya</h2>
+              <table>
+                <thead>
+                  <tr>
+                    <th style={{ width: "4%" }}>No</th>
+                    <th style={{ width: "25%" }}>Divisi / Uraian Pekerjaan</th>
+                    <th style={{ width: "8%" }}>Volume</th>
+                    <th style={{ width: "10%" }}>Material / Unit</th>
+                    <th style={{ width: "9%" }}>Upah / Unit</th>
+                    <th style={{ width: "9%" }}>Alat / Unit</th>
+                    <th style={{ width: "11%" }}>Target Satuan</th>
+                    <th style={{ width: "12%" }}>Total Budget</th>
+                    <th style={{ width: "12%" }}>Jadwal / PIC</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(rap.items || []).length === 0 ? (
+                    <tr><td colSpan={9}>Worksheet RAP belum memiliki item pekerjaan.</td></tr>
+                  ) : (
+                    (rap.items || []).map((item, index) => (
+                      <tr key={item.id}>
+                        <td className="rap-print-center">{index + 1}</td>
+                        <td>{item.division}{item.sub_division ? ` / ${item.sub_division}` : ""}<br />{item.item_name}</td>
+                        <td className="rap-print-number">{formatRapQuantity(item.volume)} {item.unit}</td>
+                        <td className="rap-print-number">{formatCurrency(item.target_material_cost)}</td>
+                        <td className="rap-print-number">{formatCurrency(item.target_labor_cost)}</td>
+                        <td className="rap-print-number">{formatCurrency(item.target_equipment_cost)}</td>
+                        <td className="rap-print-number">{formatCurrency(item.target_unit_price)}</td>
+                        <td className="rap-print-number">{formatCurrency(item.total_budget)}</td>
+                        <td>{item.procurement_schedule || "-"}<br /><span className="rap-print-muted">{item.pic_name || "-"}</span></td>
+                      </tr>
+                    ))
+                  )}
+                  <tr className="rap-print-grand-total">
+                    <td colSpan={7}>TOTAL ANGGARAN RAP</td>
+                    <td className="rap-print-number">{formatCurrency(rap.total_planned_budget)}</td>
+                    <td />
+                  </tr>
+                </tbody>
+              </table>
+            </section>
+
+            <section className="rap-print-section">
+              <h2>Rekap Kebutuhan Belanja Material ({wastePercent}% waste)</h2>
+              <table>
+                <thead>
+                  <tr>
+                    <th style={{ width: "5%" }}>No</th>
+                    <th style={{ width: "25%" }}>Nama Material</th>
+                    <th style={{ width: "9%" }}>Satuan</th>
+                    <th style={{ width: "13%" }}>Kebutuhan AHSP</th>
+                    <th style={{ width: "12%" }}>Waste</th>
+                    <th style={{ width: "13%" }}>Total Dibeli</th>
+                    <th style={{ width: "12%" }}>Harga Satuan</th>
+                    <th style={{ width: "14%" }}>Total Anggaran</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(rap.material_takeoff || []).length === 0 ? (
+                    <tr><td colSpan={8}>Belum ada rincian material terhubung.</td></tr>
+                  ) : (
+                    (rap.material_takeoff || []).map((material, index) => (
+                      <tr key={`${material.name}-${material.unit}`}>
+                        <td className="rap-print-center">{index + 1}</td>
+                        <td>{material.name}<br /><span className="rap-print-muted">{material.used_in_items.join(", ")}</span></td>
+                        <td className="rap-print-center">{material.unit}</td>
+                        <td className="rap-print-number">{formatRapQuantity(material.total_base_qty)} {material.unit}</td>
+                        <td className="rap-print-number">{formatRapQuantity(material.total_planned_qty - material.total_base_qty)} {material.unit}</td>
+                        <td className="rap-print-number">{formatRapQuantity(material.total_planned_qty)} {material.unit}</td>
+                        <td className="rap-print-number">{formatCurrency(material.unit_price)}</td>
+                        <td className="rap-print-number">{formatCurrency(material.total_cost)}</td>
+                      </tr>
+                    ))
+                  )}
+                  <tr className="rap-print-total">
+                    <td colSpan={7}>TOTAL ANGGARAN BELANJA MATERIAL</td>
+                    <td className="rap-print-number">{formatCurrency(totalCalculatedMaterials)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </section>
+
+            <section className="rap-print-section">
+              <h2>Rekapitulasi Anggaran Upah Tukang</h2>
+              <table>
+                <thead>
+                  <tr>
+                    <th style={{ width: "5%" }}>No</th>
+                    <th style={{ width: "27%" }}>Jenis Pekerjaan Upah</th>
+                    <th style={{ width: "10%" }}>Satuan</th>
+                    <th style={{ width: "16%" }}>Total Volume</th>
+                    <th style={{ width: "18%" }}>Tarif Satuan</th>
+                    <th style={{ width: "24%" }}>Total Anggaran</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(rap.labor_takeoff || []).length === 0 ? (
+                    <tr><td colSpan={6}>Belum ada rincian upah terhubung.</td></tr>
+                  ) : (
+                    (rap.labor_takeoff || []).map((labor, index) => (
+                      <tr key={`${labor.name}-${labor.unit}`}>
+                        <td className="rap-print-center">{index + 1}</td>
+                        <td>{labor.name}<br /><span className="rap-print-muted">{labor.used_in_items.join(", ")}</span></td>
+                        <td className="rap-print-center">{labor.unit}</td>
+                        <td className="rap-print-number">{formatRapQuantity(labor.total_volume)} {labor.unit}</td>
+                        <td className="rap-print-number">{formatCurrency(labor.unit_rate)}</td>
+                        <td className="rap-print-number">{formatCurrency(labor.total_cost)}</td>
+                      </tr>
+                    ))
+                  )}
+                  <tr className="rap-print-total">
+                    <td colSpan={5}>TOTAL ANGGARAN UPAH TUKANG</td>
+                    <td className="rap-print-number">{formatCurrency(totalCalculatedLabor)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </section>
+
+            {rap.notes && <p><strong>Catatan:</strong> {rap.notes}</p>}
+
+            <div className="rap-print-signature">
+              <div className="rap-print-signature-box">
+                <div>Disusun oleh,</div>
+                <div className="rap-print-signature-space" />
+                <div className="rap-print-signature-name">Time Travel Design</div>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+
       {/* Header & Breadcrumb */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -279,6 +686,15 @@ export default function RapDetailWorksheetPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            disabled={!rap || isLoading || isExportingPdf}
+            className="inline-flex items-center gap-2 rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 shadow-sm hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <FileText className="h-3.5 w-3.5 text-zinc-500" />
+            {isExportingPdf ? "Menyiapkan PDF..." : "Export PDF"}
+          </button>
           <button
             onClick={fetchData}
             disabled={isLoading}
