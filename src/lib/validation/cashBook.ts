@@ -29,6 +29,11 @@ export interface CashBookEntry {
   sales_person_id?: string | null;
   sales_person_name?: string | null;
   projectName?: string | null;
+  transfer_id?: string;
+  from_account_id?: string | null;
+  from_account_name?: string | null;
+  to_account_id?: string | null;
+  transfer_notes?: string | null;
   type:
     | "INCOME"
     | "EXPENSE"

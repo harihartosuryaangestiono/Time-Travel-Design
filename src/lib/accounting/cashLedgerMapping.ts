@@ -273,9 +273,14 @@ export function buildCashBookEntriesForAccount(
         balance: 0,
         category: "Pemindahan Dana",
         needs_category: false,
+        transfer_id: transfer.id,
+        from_account_id: transfer.from_account_id || null,
+        from_account_name: transfer.from_account_name || null,
+        to_account_id: transfer.to_account_id || null,
+        transfer_notes: transfer.notes || null,
         type: "TRANSFER",
         source_type: "CASH_TRANSFER",
-        can_edit: false,
+        can_edit: true,
       });
     };
 

@@ -169,18 +169,116 @@ export async function createCashTransfer(input: CreateTransferInput) {
   return transferRecord;
 }
 
+export async function updateCashTransfer(id: string, input: CreateTransferInput) {
+  const user = await requireAuthUser();
+  if (!["OWNER", "FINANCE"].includes(user.role)) {
+    throw new Error("Hanya Owner atau Finance yang dapat mengubah pemindahan dana.");
+  }
+
+  const supabase = await createClient();
+  const { data: original, error: originalError } = await supabase
+    .from("cash_transfers")
+    .select("*")
+    .eq("id", id)
+    .eq("organization_id", user.organizationId)
+    .maybeSingle();
+
+  if (originalError) throw new Error(`Gagal memuat pemindahan dana: ${originalError.message}`);
+  if (!original) throw new Error("Pemindahan dana tidak ditemukan atau bukan milik organisasi ini.");
+
+  const fromAccountId = input.from_account_id?.trim() || null;
+  const fromAccountName = input.from_account_name?.trim() || null;
+  const toAccountId = input.to_account_id?.trim();
+
+  if (!toAccountId) throw new Error("Akun tujuan wajib dipilih.");
+  if (!fromAccountId && !fromAccountName) {
+    throw new Error("Pilih rekening sumber atau isi nama rekening luar perusahaan.");
+  }
+  if (fromAccountId && fromAccountId === toAccountId) {
+    throw new Error("Akun sumber dan akun tujuan tidak boleh sama.");
+  }
+  if (!Number.isFinite(input.amount) || input.amount <= 0) {
+    throw new Error("Nominal transfer harus lebih besar dari 0.");
+  }
+
+  const transferDateValue = input.date ? new Date(input.date) : null;
+  if (!transferDateValue || !Number.isFinite(transferDateValue.getTime())) {
+    throw new Error("Tanggal transfer tidak valid.");
+  }
+
+  const accountIdsToValidate = [fromAccountId, toAccountId].filter((accountId): accountId is string => Boolean(accountId));
+  const { data: validAccounts, error: accountError } = await supabase
+    .from("cash_accounts")
+    .select("id, is_active")
+    .eq("organization_id", user.organizationId)
+    .in("id", accountIdsToValidate);
+  if (accountError) throw new Error(`Gagal memvalidasi rekening transfer: ${accountError.message}`);
+
+  const validAccountsById = new Map((validAccounts || []).map((account) => [account.id, account]));
+  for (const accountId of accountIdsToValidate) {
+    const account = validAccountsById.get(accountId);
+    if (!account) throw new Error("Rekening sumber atau tujuan bukan milik organisasi ini.");
+    const isExistingAccount = accountId === original.from_account_id || accountId === original.to_account_id;
+    if (!account.is_active && !isExistingAccount) {
+      throw new Error("Rekening sumber atau tujuan tidak aktif.");
+    }
+  }
+
+  const updates = {
+    from_account_id: fromAccountId,
+    from_account_name: fromAccountId ? null : fromAccountName,
+    to_account_id: toAccountId,
+    amount: input.amount,
+    date: transferDateValue.toISOString(),
+    reference: input.reference?.trim() || null,
+    notes: input.notes?.trim() || null,
+  };
+  const { data: updatedTransfer, error: updateError } = await supabase
+    .from("cash_transfers")
+    .update(updates)
+    .eq("id", id)
+    .eq("organization_id", user.organizationId)
+    .select()
+    .maybeSingle();
+
+  if (updateError) throw new Error(`Gagal mengubah pemindahan dana: ${updateError.message}`);
+  if (!updatedTransfer) throw new Error("Pemindahan dana tidak terubah. Periksa hak akses Anda.");
+
+  await logAudit(user, {
+    action: "UPDATE_TRANSFER",
+    entityType: "CASH_TRANSFER",
+    entityId: id,
+    metadata: { before: original, after: updates },
+  });
+
+  revalidatePath("/transfers");
+  revalidatePath("/cash-accounts");
+  revalidatePath("/cash-book");
+  revalidatePath("/dashboard");
+  return updatedTransfer;
+}
+
 export async function deleteCashTransfer(id: string) {
   const user = await requireAuthUser();
+  if (!["OWNER", "FINANCE"].includes(user.role)) {
+    throw new Error("Hanya Owner atau Finance yang dapat menghapus pemindahan dana.");
+  }
+
   const supabase = await createClient();
 
-  const { error } = await supabase
+  const { data: deletedTransfer, error } = await supabase
     .from("cash_transfers")
     .delete()
     .eq("id", id)
-    .eq("organization_id", user.organizationId);
+    .eq("organization_id", user.organizationId)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
     throw new Error(error.message);
+  }
+  if (!deletedTransfer) {
+    throw new Error("Pemindahan dana tidak ditemukan atau Anda tidak memiliki akses untuk menghapusnya.");
   }
 
   await logAudit(user, {

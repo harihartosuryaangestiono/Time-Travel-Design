@@ -27,6 +27,7 @@ import { Badge } from "@/components/ui/Badge";
 import { FastTransactionEntry } from "@/components/cash-book/FastTransactionEntry";
 import { DraftExpenseCleanup } from "@/components/cash-book/DraftExpenseCleanup";
 import { CashBookEntryEditor } from "@/components/cash-book/CashBookEntryEditor";
+import { CashTransferEditor } from "@/components/cash-book/CashTransferEditor";
 import { getCashAccountsWithBalances } from "@/app/actions/cashAccountActions";
 import { getProjects } from "@/app/actions/projectActions";
 import {
@@ -94,6 +95,7 @@ export default function CashBookPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editingEntry, setEditingEntry] = useState<CashBookEntry | null>(null);
+  const [editingTransfer, setEditingTransfer] = useState<CashBookEntry | null>(null);
   const [startWithDelete, setStartWithDelete] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -166,6 +168,8 @@ export default function CashBookPage() {
 
   const handleEntryMutationComplete = async (message: string) => {
     setEditingEntry(null);
+    setEditingTransfer(null);
+    setStartWithDelete(false);
     await handleTransactionSaved();
     setSuccessMessage(message);
   };
@@ -568,7 +572,11 @@ export default function CashBookPage() {
                           onClick={() => {
                             setSuccessMessage(null);
                             setStartWithDelete(false);
-                            setEditingEntry(ent);
+                            if (ent.type === "TRANSFER") {
+                              setEditingTransfer(ent);
+                            } else {
+                              setEditingEntry(ent);
+                            }
                           }}
                           aria-label={`Edit transaksi ${ent.description}`}
                           title="Edit transaksi"
@@ -580,8 +588,13 @@ export default function CashBookPage() {
                           type="button"
                           onClick={() => {
                             setSuccessMessage(null);
-                            setStartWithDelete(true);
-                            setEditingEntry(ent);
+                            if (ent.type === "TRANSFER") {
+                              setStartWithDelete(true);
+                              setEditingTransfer(ent);
+                            } else {
+                              setStartWithDelete(true);
+                              setEditingEntry(ent);
+                            }
                           }}
                           aria-label={`Hapus transaksi ${ent.description}`}
                           title="Hapus transaksi"
@@ -693,6 +706,19 @@ export default function CashBookPage() {
           onClose={() => setEditingEntry(null)}
           onSaved={() => handleEntryMutationComplete("Transaksi berhasil diperbarui.")}
           onDeleted={() => handleEntryMutationComplete("Transaksi berhasil dihapus.")}
+        />
+      )}
+      {editingTransfer && (
+        <CashTransferEditor
+          entry={editingTransfer}
+          accounts={bookAccounts}
+          startWithDelete={startWithDelete}
+          onClose={() => {
+            setEditingTransfer(null);
+            setStartWithDelete(false);
+          }}
+          onSaved={() => handleEntryMutationComplete("Pemindahan dana berhasil diperbarui.")}
+          onDeleted={() => handleEntryMutationComplete("Pemindahan dana berhasil dihapus.")}
         />
       )}
     </div>

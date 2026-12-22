@@ -5,6 +5,32 @@ import {
 } from "./cashLedgerMapping";
 
 describe("cash ledger and account balance consistency", () => {
+  it("exposes source transfer details for cash book editing", () => {
+    const account = { id: "acc-pt", name: "Rekening PT", opening_balance: 0 };
+    const book = buildCashBookEntriesForAccount(account, {
+      accountNames: new Map([["acc-pt", "Rekening PT"], ["acc-owner", "Rekening Owner"]]),
+      transfers: [{
+        id: "trf-1",
+        from_account_id: "acc-owner",
+        from_account_name: null,
+        to_account_id: "acc-pt",
+        date: "2026-05-01",
+        amount: 10_000_000,
+        reference: "TRF-1",
+        notes: "Setoran modal",
+      }],
+    });
+
+    const transfer = book.entries.find((entry) => entry.source_type === "CASH_TRANSFER");
+    expect(transfer).toMatchObject({
+      transfer_id: "trf-1",
+      from_account_id: "acc-owner",
+      to_account_id: "acc-pt",
+      transfer_notes: "Setoran modal",
+      can_edit: true,
+    });
+  });
+
   it("produces identical ending balance between Buku Kas and Rekening across all mutation sources", () => {
     const accounts = [
       { id: "acc-pt", name: "PT RUMA DESAIN INOVASI", opening_balance: 0 },
