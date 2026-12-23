@@ -26,7 +26,7 @@ import {
 import { parseAmountInput } from "@/lib/parseAmount";
 
 interface FastTransactionEntryProps {
-  onSuccess: (cashAccountId?: string) => void;
+  onSuccess: (cashAccountId?: string, refreshSubcontractorContracts?: boolean) => void;
   recentDescriptions?: string[];
   projects?: Array<{ id: string; name: string; status: string }>;
   accounts: Array<{ id: string; name: string; opening_balance: number }>;
@@ -249,7 +249,10 @@ export function FastTransactionEntry({
         descInputRef.current.focus();
       }
 
-      onSuccess(type === "TRANSFER" ? cashAccountId : undefined);
+      onSuccess(
+        type === "TRANSFER" ? cashAccountId : undefined,
+        Boolean(subcontractorContractId)
+      );
     } catch (err: any) {
       console.error("Gagal simpan transaksi cepat:", err);
       setErrorMsg(err?.message || "Gagal menyimpan transaksi.");

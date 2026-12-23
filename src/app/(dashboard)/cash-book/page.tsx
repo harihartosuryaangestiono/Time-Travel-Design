@@ -103,19 +103,20 @@ export default function CashBookPage() {
     try {
       setIsLoading(true);
       setError(null);
-      const res = await getCashBookTransactions({
-        month: selectedMonth > 0 ? selectedMonth : undefined,
-        category: selectedCategory,
-        book: selectedBook,
-        cashAccountId: selectedAccountId,
-        projectId: selectedProjectId || undefined,
-      });
+      const [res, recent] = await Promise.all([
+        getCashBookTransactions({
+          month: selectedMonth > 0 ? selectedMonth : undefined,
+          category: selectedCategory,
+          book: selectedBook,
+          cashAccountId: selectedAccountId,
+          projectId: selectedProjectId || undefined,
+        }),
+        getRecentDescriptions(),
+      ]);
       setBookAccounts(res.accounts);
       setEntries(res.entries);
       setCurrentBalance(res.currentBalance);
       setOpeningBalance(res.openingBalance);
-
-      const recent = await getRecentDescriptions();
       setRecentDescriptions(recent);
     } catch (err: any) {
       console.error("Gagal memuat buku kas:", err);
@@ -153,16 +154,18 @@ export default function CashBookPage() {
       });
   }, []);
 
-  const handleTransactionSaved = async (cashAccountId?: string) => {
-    const refreshData = [
-      getSubcontractorPaymentOptions().then(setSubcontractorContracts),
-      getSalesPersonProjectOptions().then(setSalesAssignments),
-    ];
+  const handleTransactionSaved = async (
+    cashAccountId?: string,
+    refreshSubcontractorContracts = false
+  ) => {
+    const refreshContracts = refreshSubcontractorContracts
+      ? getSubcontractorPaymentOptions().then(setSubcontractorContracts)
+      : Promise.resolve();
     if (cashAccountId && cashAccountId !== selectedAccountId) {
       setSelectedAccountId(cashAccountId);
-      await Promise.all(refreshData);
+      await refreshContracts;
     } else {
-      await Promise.all([fetchBookData(), ...refreshData]);
+      await Promise.all([fetchBookData(), refreshContracts]);
     }
   };
 
@@ -170,7 +173,7 @@ export default function CashBookPage() {
     setEditingEntry(null);
     setEditingTransfer(null);
     setStartWithDelete(false);
-    await handleTransactionSaved();
+    await handleTransactionSaved(undefined, true);
     setSuccessMessage(message);
   };
 
