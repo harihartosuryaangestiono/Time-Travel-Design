@@ -84,6 +84,7 @@ export default function LaborRecapPage() {
   const [activeTab, setActiveTab] = useState<"BORONGAN" | "RETENSI" | "CONTRACTS" | "CLAIMS">("BORONGAN");
 
   const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshingLaborRates, setIsRefreshingLaborRates] = useState(false);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -194,6 +195,17 @@ export default function LaborRecapPage() {
     }
   }, [selectedProjectId]);
 
+  const refreshLaborRates = useCallback(async () => {
+    setIsRefreshingLaborRates(true);
+    try {
+      const laborRateList = await getLaborRates();
+      setLaborRates(laborRateList);
+      return laborRateList;
+    } finally {
+      setIsRefreshingLaborRates(false);
+    }
+  }, []);
+
   const boronganLaborRates = useMemo(
     () => laborRates.filter((rate) => rate.payment_system === "BORONGAN"),
     [laborRates],
@@ -271,6 +283,44 @@ export default function LaborRecapPage() {
   }, [displayRetentions]);
 
   // Handlers for Contracts & Claims
+  const handleOpenAddContractModal = async () => {
+    if (isRefreshingLaborRates) return;
+
+    try {
+      setError(null);
+      const currentLaborRates = await refreshLaborRates();
+      const availableRates = currentLaborRates.filter((rate) => rate.payment_system === "BORONGAN");
+      const laborRate =
+        availableRates.find((rate) => rate.id === newContractForm.labor_rate_id) ||
+        availableRates[0];
+      const mandorName = contracts[0]?.mandor_name || "";
+
+      setNewContractForm((prev) => ({
+        ...prev,
+        project_id: currentProject?.id || "",
+        mandor_name: mandorName,
+        labor_rate_id: laborRate?.id || "",
+        job_name: laborRate?.job_name || "",
+        category: laborRate?.category || "",
+        specifications: laborRate?.specifications || "",
+        unit: laborRate?.unit || "",
+        unit_rate: laborRate ? resolveLaborRatePrice(laborRate, mandorName).unitRate : 0,
+      }));
+      setShowAddContractModal(true);
+    } catch (err: any) {
+      setError(err?.message || "Gagal memuat item dari Database Harga Upah.");
+    }
+  };
+
+  const handleRefreshLaborRates = async () => {
+    try {
+      setError(null);
+      await refreshLaborRates();
+    } catch (err: any) {
+      setError(err?.message || "Gagal memuat item dari Database Harga Upah.");
+    }
+  };
+
   const handleCreateContract = async (e: React.FormEvent) => {
     e.preventDefault();
     if (pendingAction) return;
@@ -741,30 +791,16 @@ export default function LaborRecapPage() {
           </button>
 
           <button
-            onClick={() => {
-              const laborRate =
-                boronganLaborRates.find((rate) => rate.id === newContractForm.labor_rate_id) ||
-                boronganLaborRates[0];
-              const mandorName = contracts[0]?.mandor_name || "";
-              setNewContractForm({
-                ...newContractForm,
-                project_id: currentProject?.id || "",
-                mandor_name: mandorName,
-                labor_rate_id: laborRate?.id || "",
-                job_name: laborRate?.job_name || "",
-                category: laborRate?.category || "",
-                specifications: laborRate?.specifications || "",
-                unit: laborRate?.unit || "",
-                unit_rate: laborRate
-                  ? resolveLaborRatePrice(laborRate, mandorName).unitRate
-                  : 0,
-              });
-              setShowAddContractModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-black transition shadow-xs"
+            onClick={handleOpenAddContractModal}
+            disabled={isRefreshingLaborRates}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-black transition shadow-xs disabled:cursor-wait disabled:opacity-60"
           >
-            <Plus className="h-3.5 w-3.5" />
-            Tambah Pekerjaan
+            {isRefreshingLaborRates ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Plus className="h-3.5 w-3.5" />
+            )}
+            {isRefreshingLaborRates ? "Memuat Item..." : "Tambah Pekerjaan"}
           </button>
         </div>
       </div>
@@ -1481,13 +1517,27 @@ export default function LaborRecapPage() {
                   })}
                 </select>
                 {boronganLaborRates.length === 0 ? (
-                  <p className="mt-1 text-[11px] text-amber-700">
-                    Belum ada item Borongan aktif. Tambahkan dulu di{" "}
-                    <Link href="/cost-control/labor-rates" className="font-semibold underline">
-                      Database Harga Upah
-                    </Link>
-                    .
-                  </p>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-amber-700">
+                    <span>
+                      {laborRates.length === 0
+                        ? "Belum ada item upah aktif."
+                        : `Ada ${laborRates.length} item aktif, tetapi belum ada yang bertipe Borongan.`}{" "}
+                      Tambahkan atau periksa item di{" "}
+                      <Link href="/cost-control/labor-rates" className="font-semibold underline">
+                        Database Harga Upah
+                      </Link>
+                      .
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleRefreshLaborRates}
+                      disabled={isRefreshingLaborRates}
+                      className="inline-flex items-center gap-1 font-semibold underline disabled:cursor-wait disabled:opacity-60"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${isRefreshingLaborRates ? "animate-spin" : ""}`} />
+                      Muat ulang
+                    </button>
+                  </div>
                 ) : (
                   <p className="mt-1 text-[11px] text-zinc-500">
                     Nama item, kategori, satuan, dan tarif diambil otomatis dari database.
