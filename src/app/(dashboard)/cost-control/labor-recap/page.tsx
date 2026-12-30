@@ -70,6 +70,17 @@ function formatVolume(value: number) {
   return Number.isFinite(rounded) ? String(rounded) : "0";
 }
 
+function paymentSystemLabel(paymentSystem: LaborRateItem["payment_system"]) {
+  switch (paymentSystem) {
+    case "BORONGAN":
+      return "Borongan";
+    case "UPAH_KETENG":
+      return "Upah Keteng";
+    case "HARIAN":
+      return "Harian";
+  }
+}
+
 export default function LaborRecapPage() {
   const [contracts, setContracts] = useState<ProjectLaborContractItem[]>([]);
   const [claims, setClaims] = useState<LaborClaimItem[]>([]);
@@ -110,7 +121,7 @@ export default function LaborRecapPage() {
     category: "Pekerjaan Renovasi",
     specifications: "",
     unit: "m²",
-    payment_system: "BORONGAN" as const,
+    payment_system: "BORONGAN" as "BORONGAN" | "UPAH_KETENG" | "HARIAN",
     contract_volume: 10,
     unit_rate: 65000,
     notes: "",
@@ -206,13 +217,9 @@ export default function LaborRecapPage() {
     }
   }, []);
 
-  const boronganLaborRates = useMemo(
-    () => laborRates.filter((rate) => rate.payment_system === "BORONGAN"),
-    [laborRates],
-  );
   const selectedLaborRate = useMemo(
-    () => boronganLaborRates.find((rate) => rate.id === newContractForm.labor_rate_id) || null,
-    [boronganLaborRates, newContractForm.labor_rate_id],
+    () => laborRates.find((rate) => rate.id === newContractForm.labor_rate_id) || null,
+    [laborRates, newContractForm.labor_rate_id],
   );
   const selectedLaborPricing = useMemo(
     () => selectedLaborRate
@@ -225,7 +232,7 @@ export default function LaborRecapPage() {
     fetchData();
   }, [fetchData]);
 
-  // Display items for Borongan table (Sheet Upah)
+  // Display items for the project labor recap (Sheet Upah)
   const displayItems = useMemo(() => {
     return contracts.map((c, idx) => ({
       id: c.id,
@@ -263,7 +270,7 @@ export default function LaborRecapPage() {
   }, [retentions]);
 
   // KPI Calculations
-  const totalBoronganAmount = useMemo(() => {
+  const totalLaborAmount = useMemo(() => {
     return displayItems.reduce((acc: number, it: any) => acc + (it.total_amount || 0), 0);
   }, [displayItems]);
 
@@ -289,10 +296,9 @@ export default function LaborRecapPage() {
     try {
       setError(null);
       const currentLaborRates = await refreshLaborRates();
-      const availableRates = currentLaborRates.filter((rate) => rate.payment_system === "BORONGAN");
       const laborRate =
-        availableRates.find((rate) => rate.id === newContractForm.labor_rate_id) ||
-        availableRates[0];
+        currentLaborRates.find((rate) => rate.id === newContractForm.labor_rate_id) ||
+        currentLaborRates[0];
       const mandorName = contracts[0]?.mandor_name || "";
 
       setNewContractForm((prev) => ({
@@ -300,6 +306,7 @@ export default function LaborRecapPage() {
         project_id: currentProject?.id || "",
         mandor_name: mandorName,
         labor_rate_id: laborRate?.id || "",
+        payment_system: laborRate?.payment_system || "BORONGAN",
         job_name: laborRate?.job_name || "",
         category: laborRate?.category || "",
         specifications: laborRate?.specifications || "",
@@ -328,7 +335,7 @@ export default function LaborRecapPage() {
       setPendingAction("create-contract");
       const projId = newContractForm.project_id || currentProject?.id || "";
       if (!projId) {
-        throw new Error("Pilih proyek aktif terlebih dahulu sebelum menambah pekerjaan borongan.");
+        throw new Error("Pilih proyek aktif terlebih dahulu sebelum menambah item rekap upah.");
       }
       if (!newContractForm.labor_rate_id) throw new Error("Pilih item dari Database Harga Upah.");
 
@@ -340,11 +347,11 @@ export default function LaborRecapPage() {
         notes: newContractForm.notes,
       });
 
-      setSuccessMsg("Pekerjaan borongan baru berhasil ditambahkan.");
+      setSuccessMsg("Item rekap upah berhasil ditambahkan.");
       setShowAddContractModal(false);
       fetchData();
     } catch (err: any) {
-      setError(err?.message || "Gagal membuat pekerjaan borongan.");
+      setError(err?.message || "Gagal menambahkan item rekap upah.");
     } finally {
       setPendingAction(null);
     }
@@ -549,7 +556,7 @@ export default function LaborRecapPage() {
       // 2. Sheet Upah
       const upahRows: any[][] = [
         [],
-        ["", "Rekapitulasi Borongan Proyek"],
+        ["", "Rekapitulasi Upah Proyek"],
         ["", "PEKERJAAN RENOVASI"],
         ["", projName],
         ["", mandor],
@@ -580,7 +587,7 @@ export default function LaborRecapPage() {
       });
 
       upahRows.push([]);
-      upahRows.push(["", "Total Borongan", "", "", "", "", "", "", totalBoronganAmount]);
+      upahRows.push(["", "Total Upah", "", "", "", "", "", "", totalLaborAmount]);
 
       const wsUpah = XLSX.utils.aoa_to_sheet(upahRows);
       XLSX.utils.book_append_sheet(wb, wsUpah, `Upah - ${shortName}`);
@@ -729,7 +736,7 @@ export default function LaborRecapPage() {
         <div>
           <div className="inline-flex items-center gap-2 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-800 border border-blue-200">
             <HardHat className="h-3.5 w-3.5" />
-            Rekapitulasi Borongan & Retensi Proyek
+            Rekapitulasi Upah & Retensi Proyek
           </div>
           <h1 className="mt-2 text-2xl font-bold tracking-tight text-zinc-950 sm:text-3xl">
             {currentProject ? currentProject.name : "Rekapitulasi Upah Proyek"}
@@ -832,8 +839,8 @@ export default function LaborRecapPage() {
       {/* KPI Cards: Standard TTD Financial Recap */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          title="Total Nilai Borongan"
-          value={formatCurrency(totalBoronganAmount)}
+          title="Total Nilai Upah"
+          value={formatCurrency(totalLaborAmount)}
           subtitle={`${displayItems.length} item pekerjaan terdaftar`}
           icon={HardHat}
         />
@@ -868,7 +875,7 @@ export default function LaborRecapPage() {
                 : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
             }`}
           >
-            📋 Rekapitulasi Borongan (Sheet Upah)
+            📋 Rekapitulasi Upah (Sheet Upah)
           </button>
           <button
             onClick={() => setActiveTab("RETENSI")}
@@ -915,19 +922,19 @@ export default function LaborRecapPage() {
       </div>
 
       {/* ============================================================ */}
-      {/* TAB 1: REKAPITULASI BORONGAN (FORMAT PERSIS SHEET UPAH EXCEL) */}
+      {/* TAB 1: REKAPITULASI UPAH (FORMAT PERSIS SHEET UPAH EXCEL) */}
       {/* ============================================================ */}
       {activeTab === "BORONGAN" && (
         <div className="rounded-2xl border border-zinc-200/80 bg-white shadow-sm overflow-hidden">
           <div className="p-4 border-b border-zinc-100 bg-zinc-50/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div>
-              <h2 className="text-sm font-bold text-zinc-950">Rekapitulasi Borongan Proyek</h2>
+              <h2 className="text-sm font-bold text-zinc-950">Rekapitulasi Upah Proyek</h2>
               <p className="text-xs text-zinc-500">
-                Format standar TimeTravelDesign: Volume parsial per tanggal opname, akumulasi volume total, dan jumlah harga borongan.
+                Format standar TimeTravelDesign: Volume parsial per tanggal opname, akumulasi volume total, dan jumlah harga upah.
               </p>
             </div>
             <div className="text-xs font-semibold text-zinc-700 bg-white px-3 py-1.5 rounded-xl border border-zinc-200">
-              Total: <span className="font-bold text-zinc-950">{formatCurrency(totalBoronganAmount)}</span>
+              Total: <span className="font-bold text-zinc-950">{formatCurrency(totalLaborAmount)}</span>
             </div>
           </div>
 
@@ -949,7 +956,7 @@ export default function LaborRecapPage() {
                 {filteredDisplayItems.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-12 text-center text-zinc-400">
-                      Belum ada data pekerjaan borongan untuk proyek ini. Klik{" "}
+                      Belum ada data pekerjaan upah untuk proyek ini. Klik{" "}
                       <span className="font-semibold text-zinc-700">Tambah Pekerjaan</span> atau{" "}
                       <span className="font-semibold text-zinc-700">Import Excel</span> untuk mulai mengisi.
                     </td>
@@ -1018,10 +1025,10 @@ export default function LaborRecapPage() {
               <tfoot className="border-t-2 border-zinc-300 bg-zinc-50 font-bold text-xs text-zinc-950">
                 <tr>
                   <td colSpan={6} className="px-4 py-3.5 text-right font-bold uppercase tracking-wider">
-                    Total Borongan:
+                    Total Upah:
                   </td>
                   <td className="px-4 py-3.5 text-right text-sm font-bold text-emerald-900">
-                    {formatCurrency(totalBoronganAmount)}
+                    {formatCurrency(totalLaborAmount)}
                   </td>
                   <td></td>
                 </tr>
@@ -1419,13 +1426,13 @@ export default function LaborRecapPage() {
       )}
 
       {/* ============================================================ */}
-      {/* MODAL: TAMBAH PEKERJAAN BORONGAN */}
+      {/* MODAL: TAMBAH ITEM REKAP UPAH */}
       {/* ============================================================ */}
       {showAddContractModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
           <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-zinc-100 pb-4">
-              <h3 className="text-base font-bold text-zinc-950">Tambah Paket Pekerjaan Borongan</h3>
+              <h3 className="text-base font-bold text-zinc-950">Tambah Item Rekap Upah</h3>
               <button onClick={() => setShowAddContractModal(false)} disabled={pendingAction === "create-contract"} className="text-zinc-400 hover:text-zinc-700">
                 <X className="h-5 w-5" />
               </button>
@@ -1461,7 +1468,7 @@ export default function LaborRecapPage() {
                     onChange={(e) => {
                       const mandorName = e.target.value;
                       setNewContractForm((prev) => {
-                        const rate = boronganLaborRates.find((item) => item.id === prev.labor_rate_id);
+                        const rate = laborRates.find((item) => item.id === prev.labor_rate_id);
                         return {
                           ...prev,
                           mandor_name: mandorName,
@@ -1490,10 +1497,11 @@ export default function LaborRecapPage() {
                 <select
                   value={newContractForm.labor_rate_id}
                   onChange={(e) => {
-                    const rate = boronganLaborRates.find((item) => item.id === e.target.value);
+                    const rate = laborRates.find((item) => item.id === e.target.value);
                     setNewContractForm((prev) => ({
                       ...prev,
                       labor_rate_id: rate?.id || "",
+                      payment_system: rate?.payment_system || "BORONGAN",
                       job_name: rate?.job_name || "",
                       category: rate?.category || "",
                       specifications: rate?.specifications || "",
@@ -1507,22 +1515,19 @@ export default function LaborRecapPage() {
                   required
                 >
                   <option value="">Pilih item pekerjaan...</option>
-                  {boronganLaborRates.map((rate) => {
+                  {laborRates.map((rate) => {
                     const pricing = resolveLaborRatePrice(rate, newContractForm.mandor_name);
                     return (
                       <option key={rate.id} value={rate.id}>
-                        {rate.job_code} • {rate.job_name} ({formatCurrency(pricing.unitRate)} / {rate.unit})
+                        {rate.job_code} • {rate.job_name} [{paymentSystemLabel(rate.payment_system)}] ({formatCurrency(pricing.unitRate)} / {rate.unit})
                       </option>
                     );
                   })}
                 </select>
-                {boronganLaborRates.length === 0 ? (
+                {laborRates.length === 0 ? (
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-amber-700">
                     <span>
-                      {laborRates.length === 0
-                        ? "Belum ada item upah aktif."
-                        : `Ada ${laborRates.length} item aktif, tetapi belum ada yang bertipe Borongan.`}{" "}
-                      Tambahkan atau periksa item di{" "}
+                      Belum ada item upah aktif. Tambahkan atau periksa item di{" "}
                       <Link href="/cost-control/labor-rates" className="font-semibold underline">
                         Database Harga Upah
                       </Link>
@@ -1540,7 +1545,7 @@ export default function LaborRecapPage() {
                   </div>
                 ) : (
                   <p className="mt-1 text-[11px] text-zinc-500">
-                    Nama item, kategori, satuan, dan tarif diambil otomatis dari database.
+                    Nama item, tipe pembayaran, kategori, satuan, dan tarif diambil dari database.
                   </p>
                 )}
               </div>

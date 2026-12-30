@@ -661,8 +661,8 @@ export async function createProjectLaborItem(input: {
     .maybeSingle();
   if (laborRateError) throw new Error(`Gagal memuat item dari database harga upah: ${laborRateError.message}`);
   if (!laborRate) throw new Error("Item pekerjaan tidak ditemukan atau sudah tidak aktif di Database Harga Upah.");
-  if (laborRate.payment_system !== "BORONGAN") {
-    throw new Error("Pilih item dengan sistem pembayaran Borongan.");
+  if (!["BORONGAN", "UPAH_KETENG", "HARIAN"].includes(laborRate.payment_system)) {
+    throw new Error("Sistem pembayaran item ini tidak didukung di Rekapitulasi Upah.");
   }
 
   let mandorRates: Array<{ mandor_name: string; rate: number }> = [];
